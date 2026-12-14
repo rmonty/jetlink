@@ -13,7 +13,7 @@ junit = "4.13.2"
 onnxruntime = "1.29.0"
 # LiteRT's C runtime and its GPU accelerator, the release JetlinkKit's
 # vendored headers come from (JetlinkKit/Sources/CLiteRt/vendor).
-litert = "2.2.0"
+litert = "2.4.2"  # test build: was 2.2.0 (GPU kernel compile error on Tensor G6)
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
@@ -34,7 +34,9 @@ kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serializa
 onnxruntime-qnn = { module = "com.microsoft.onnxruntime:onnxruntime-android-qnn", version.ref = "onnxruntime" }
 litert = { module = "com.google.ai.edge.litert:litert", version.ref = "litert" }
 # The same release's Google Tensor dispatch library and on-device compiler plugin.
-litert-npu = { module = "com.google.ai.edge.litert:litert_npu_runtime_libraries_jit", version.ref = "litert" }
+litert-npu = { module = "com.google.ai.edge.litert:litert-npu-runtime-google-tensor", version.ref = "litert" }
+# From 2.3 the GPU accelerator is its own AAR
+litert-gpu = { module = "com.google.ai.edge.litert:litert-gpu", version.ref = "litert" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]

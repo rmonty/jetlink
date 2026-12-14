@@ -137,7 +137,8 @@ dependencies {
 
     onnxruntimeAar(variantOf(libs.onnxruntime.qnn) { artifactType("aar") })
     litertAar(variantOf(libs.litert) { artifactType("aar") })
-    litertNpu(variantOf(libs.litert.npu) { artifactType("zip") })
+    litertAar(variantOf(libs.litert.gpu) { artifactType("aar") })
+    litertNpu(variantOf(libs.litert.npu) { artifactType("aar") })
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -197,27 +198,20 @@ abstract class LiteRtLibraries @Inject constructor(
 ) : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val aar: ConfigurableFileCollection
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val npu: ConfigurableFileCollection
-    @get:Input abstract val npuSha256: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun extract() {
-        val zip = npu.singleFile
-        val sha256 = MessageDigest.getInstance("SHA-256").digest(zip.readBytes()).joinToString("") { "%02x".format(it) }
-        check(sha256 == npuSha256.get()) { "${zip.name} has SHA-256 $sha256, not the ${npuSha256.get()} jetlink was built against" }
+        // LiteRT 2.4: the runtime, the GPU accelerator and Google Tensor's libraries are separate AARs on Maven
         files.sync {
-            from(archives.zipTree(aar.singleFile)) {
-                include("jni/arm64-v8a/libLiteRt.so", "jni/arm64-v8a/libLiteRtClGlAccelerator.so")
-                eachFile { path = "arm64-v8a/$name" }
-            }
-            from(archives.zipTree(zip)) {
-                include(
-                    "google_tensor_runtime/src/main/jni/arm64-v8a/libLiteRtDispatch_GoogleTensor.so",
-                    "google_tensor_runtime/src/main/jni/arm64-v8a/libLiteRtCompilerPlugin_google_tensor.so",
-                )
-                eachFile { path = "arm64-v8a/$name" }
-                // the zip has them read-only, which the next sync could not replace
-                filePermissions { unix("rw-r--r--") }
+            (aar.files + npu.files).forEach { f ->
+                from(archives.zipTree(f)) {
+                    include(
+                        "jni/arm64-v8a/libLiteRt.so", "jni/arm64-v8a/libLiteRtClGlAccelerator.so",
+                        "jni/arm64-v8a/libLiteRtDispatch_GoogleTensor.so", "jni/arm64-v8a/libLiteRtCompilerPlugin_google_tensor.so",
+                    )
+                    eachFile { path = "arm64-v8a/$name" }
+                }
             }
             includeEmptyDirs = false
             into(outputDir)
@@ -228,8 +222,6 @@ abstract class LiteRtLibraries @Inject constructor(
 val liteRtLibraries = tasks.register<LiteRtLibraries>("liteRtLibraries") {
     aar.from(litertAar)
     npu.from(litertNpu)
-    // litert_npu_runtime_libraries_jit.zip of LiteRT v2.2.0
-    npuSha256.set("d6d160104f110e690f1c9b0c54ab3855af1a12e405dcc6e644dd7e3e1955aac4")
     outputDir.set(layout.buildDirectory.dir("litert/jniLibs"))
 }
 
