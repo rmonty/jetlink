@@ -1447,6 +1447,131 @@ class TestSwitchingMode(OwnerTest):
     self.setup_gadget.assert_not_called()
 
 
+class TestCableNetwork(OwnerTest):
+  """USB with the cable network beside the vendor interface (gadget --net),
+  asked for by gadget.USB_NET_FLAG: a rebuild, only while parked, and the
+  network brought up after each bind. The link stays on FunctionFS."""
+
+  def setUp(self):
+    super().setUp()
+    p = mock.patch.object(gadget, 'setup_gadget', mock.Mock(return_value=True))
+    self.addCleanup(p.stop)
+    self.setup_gadget = p.start()
+    self.flag = self.tmp / 'jetlink-usb-net'
+    p = mock.patch.object(gadget, 'USB_NET_FLAG', self.flag)
+    self.addCleanup(p.stop)
+    p.start()
+
+  def usb(self, net=False, **kw):
+    o = self.owner(**kw)
+    o.built_ios, o.built_net = False, net
+    return o
+
+  def test_asked_for_parked_it_rebuilds_with_the_network(self):
+    o = self.usb()
+    self.flag.touch()
+    o.step()
+    o.close_link.assert_called_once()
+    self.setup_gadget.assert_called_once_with(False, net=True)
+    self.assertFalse(o.built_ios)
+    self.assertTrue(o.built_net)
+    self.assertFalse(o.cable_mode())   # the link stays on the endpoint files
+    o.step()
+    self.setup_gadget.assert_called_once()
+
+  def test_without_the_flag_nothing_changes(self):
+    o = self.usb()
+    o.step()
+    o.step()
+    self.setup_gadget.assert_not_called()
+    self.assertFalse(o.built_net)
+
+  def test_onroad_it_waits_for_the_car_to_park(self):
+    self.write('IsOffroad', b'0')
+    o = self.usb()
+    self.flag.touch()
+    o.step()
+    self.setup_gadget.assert_not_called()
+    self.write('IsOffroad', b'1')
+    o.step()
+    self.setup_gadget.assert_called_once_with(False, net=True)
+
+  def test_a_borrower_on_the_link_is_not_unplugged(self):
+    o = self.usb()
+    o.lender.lent = True
+    self.flag.touch()
+    o.step()
+    self.setup_gadget.assert_not_called()
+    o.lender.lent = False
+    o.step()
+    self.setup_gadget.assert_called_once_with(False, net=True)
+
+  def test_let_go_parked_it_rebuilds_plain_usb(self):
+    o = self.usb(net=True)
+    o.step()
+    self.setup_gadget.assert_called_once_with(False)
+    self.assertFalse(o.built_net)
+
+  def test_the_network_comes_up_after_the_bind(self):
+    o = self.usb(net=True)
+    self.flag.touch()
+    o.step()
+    self.setup_gadget.assert_not_called()
+    gadget.net_up.assert_called()
+    self.assertTrue(o.net_ready)
+    self.assertFalse(o.cable.listening)   # nobody here listens for a phone
+
+  def test_plain_usb_never_brings_the_network_up(self):
+    o = self.usb()
+    o.step()
+    gadget.net_up.assert_not_called()
+
+  def test_ios_ignores_the_flag(self):
+    self.write('JetlinkLink', b'2')
+    o = self.owner()
+    o.built_ios, o.built_net = True, False
+    self.flag.touch()
+    o.step()
+    self.setup_gadget.assert_not_called()
+    self.assertFalse(o.want_net)
+
+  def test_a_failed_build_falls_back_to_plain_usb(self):
+    self.setup_gadget.return_value = False
+    o = self.usb()
+    self.flag.touch()
+    with mock.patch.object(gadget, 'log'):
+      o.step()
+    self.setup_gadget.assert_called_once_with(False, net=True)
+    self.assertTrue(o.net_failed)
+    o.next_gadget_attempt = 0.0
+    self.setup_gadget.return_value = True
+    for _ in range(3):
+      o.step()
+    # never --net again while the flag stays
+    self.assertTrue(all(c != mock.call(False, net=True) for c in self.setup_gadget.call_args_list[1:]))
+    self.assertFalse(o.built_net)
+    # the flag removed and set again: tried once more
+    self.flag.unlink()
+    o.step()
+    self.assertFalse(o.net_failed)
+    self.flag.touch()
+    o.step()
+    self.assertEqual(self.setup_gadget.call_args, mock.call(False, net=True))
+    self.assertTrue(o.built_net)
+
+  def test_what_is_built_is_learned_at_start(self):
+    self.write('IsOffroad', b'0')
+    o = self.owner()
+    o.built_ios = None
+    self.flag.touch()
+    with mock.patch.object(gadget, 'built_for_ios', return_value=False), \
+         mock.patch.object(gadget, 'built_for_net', return_value=True):
+      o.step()
+    self.assertFalse(o.built_ios)
+    self.assertTrue(o.built_net)
+    self.setup_gadget.assert_not_called()
+
+
 class TestLeavingIos(IosTest):
   """Out of iOS, parked, nothing on the comma's side holds the switch back: an
   iOS gadget lends nobody the endpoint files, so the rebuild pulls nothing out

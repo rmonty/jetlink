@@ -8,7 +8,8 @@
 #
 #   sudo jetlink/comma/jetlink-root.sh gadget            # the gadget for a Jetson or a Mac
 #   sudo jetlink/comma/jetlink-root.sh gadget --ios      # the gadget for an iPhone
-#   sudo jetlink/comma/jetlink-root.sh net               # after a bind, iOS only: address, DHCP
+#   sudo jetlink/comma/jetlink-root.sh gadget --net      # USB, plus the cable network for the computer's own use
+#   sudo jetlink/comma/jetlink-root.sh net               # after a bind, iOS or --net: address, DHCP
 #   sudo jetlink/comma/jetlink-root.sh rps               # the cable's receive work onto core 6, read back
 #   sudo jetlink/comma/jetlink-root.sh check             # what is there now
 #   sudo jetlink/comma/jetlink-root.sh teardown
@@ -34,6 +35,12 @@
 # app can only use the network: the phone gets 192.168.60.x by DHCP from the
 # dnsmasq this script starts on the gadget's netdev, and dials the comma at
 # 192.168.60.1:5599.
+# With --net, the USB gadget carries the same network interface after its
+# vendor interface: the link itself still runs over the vendor interface, and
+# the network is there for other traffic between the comma and the computer
+# (the computer gets 192.168.60.x by DHCP and reaches the comma at
+# 192.168.60.1). It is its own device to a host (bcdDevice 0x0102), so a host
+# that caches descriptors never mixes it up with the plain gadget or the iOS one.
 #
 # It does not bind the UDC: a FunctionFS gadget cannot attach to a controller
 # until its descriptors are written, and the owner, which opens ep0, writes
@@ -152,7 +159,7 @@ PROC_SYS=${JETLINK_PROC_SYS:-/proc/sys}
 SYSCTL_PREV=${JETLINK_SYSCTL_PREV:-/dev/shm/jetlink-sysctl-prev}
 
 usage() {
-  echo "usage: $0 gadget [--ios] | net | rps | check | teardown | port hold|off|device|reset|source|sink | udc apply|restore|start|stop | vm apply|restore | draw off|on | boot SETTING" >&2
+  echo "usage: $0 gadget [--ios|--net] | net | rps | check | teardown | port hold|off|device|reset|source|sink | udc apply|restore|start|stop | vm apply|restore | draw off|on | boot SETTING" >&2
   exit 2
 }
 
@@ -171,7 +178,7 @@ fail() {
   exit 1
 }
 
-# -- the gadget's network, iOS only -------------------------------------------
+# -- the gadget's network, iOS or --net -------------------------------------------
 
 net_present() {
   [[ -d "$GADGET/functions/$NET_FN" ]]
@@ -305,10 +312,11 @@ net_remove() {
 # -- subcommands ----------------------------------------------------------------
 
 cmd_gadget() {
-  local ios=0 udcs other owner bound serial uid gid
+  local ios=0 net=0 udcs other owner bound serial uid gid
   case "${1:-}" in
     "") ;;
     --ios) ios=1 ;;
+    --net) net=1 ;;
     *) usage ;;
   esac
   [[ $EUID -eq 0 ]] || fail "jetlink-root.sh gadget must run as root"
@@ -351,10 +359,11 @@ cmd_gadget() {
   echo "$VID"   > idVendor
   echo "$PID"   > idProduct
   echo 0x0320   > bcdUSB            # 3.2: advertise SuperSpeed
-  if [[ $ios -eq 1 ]]; then
+  if [[ $ios -eq 1 || $net -eq 1 ]]; then
     # its own bcdDevice, so hosts that cache descriptors by VID/PID/bcdDevice
-    # (macOS, Windows) fetch the composite ones rather than the plain gadget's
-    echo 0x0101 > bcdDevice
+    # (macOS, Windows) fetch the composite ones rather than the plain gadget's;
+    # the owner tells iOS (0x0101) from USB with the network (0x0102) by it
+    if [[ $ios -eq 1 ]]; then echo 0x0101 > bcdDevice; else echo 0x0102 > bcdDevice; fi
     # Miscellaneous / Common Class / IAD: the composite device class, which tells
     # a host to bind a driver per interface association (the vendor interface
     # for jetlink, CDC-NCM for the network) rather than one for the whole device
@@ -396,11 +405,12 @@ cmd_gadget() {
     ln -s "$GADGET/functions/ffs.$FFS_NAME" "configs/c.1/ffs.$FFS_NAME" ||
     fail "could not link ffs.$FFS_NAME into configs/c.1"
 
-  # The network interface, for an iPhone only. A USB gadget left with one from an
-  # iOS boot loses it here: unlinking it force-unbinds the UDC, which is why the
-  # owner switches only while parked. The 4.9 kernel picks the interface's MAC
-  # addresses itself and refuses them from configfs; DHCP makes that harmless.
-  if [[ $ios -eq 0 ]]; then
+  # The network interface, for an iPhone or --net only. A USB gadget left with one
+  # from an iOS or --net boot loses it here: unlinking it force-unbinds the UDC,
+  # which is why the owner switches only while parked. The 4.9 kernel picks the
+  # interface's MAC addresses itself and refuses them from configfs; DHCP makes
+  # that harmless.
+  if [[ $ios -eq 0 && $net -eq 0 ]]; then
     if net_present; then net_remove; fi
   else
     mkdir -p "functions/$NET_FN" || fail "could not create the $NET_FN gadget function"
@@ -429,7 +439,7 @@ cmd_gadget() {
   status ok
   echo "gadget ready at $GADGET"
   echo "functionfs mounted at $FFS_MOUNT"
-  if [[ $ios -eq 1 ]]; then
+  if [[ $ios -eq 1 || $net -eq 1 ]]; then
     echo "network function: $NET_FN (after ffs.$FFS_NAME in configs/c.1)"
     # its netdev appears at the owner's bind, and net sets it up then
     rm -f "$NET_STATUS_FILE" 2>/dev/null || true

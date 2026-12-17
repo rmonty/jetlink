@@ -222,6 +222,9 @@ class Owner:
     self.configured = False             # attached, as of the last step: for the edges
     self.dialed = False                 # a phone dialed in since the last run
     self.built_ios: bool | None = None  # what the gadget was built for; None until looked at
+    self.built_net: bool | None = None  # a USB gadget built with the cable network (--net); None until looked at
+    self.want_net = False               # USB with the cable network asked for (gadget.USB_NET_FLAG), this step
+    self.net_failed = False             # a --net build failed: plain USB until the flag goes or the owner restarts
     self._peer: str | None = None       # the phone published as dialed in
     self.net_ready = False              # usb0 configured for this bind
     self.next_net_attempt = 0.0
@@ -368,13 +371,22 @@ class Owner:
     now = time.monotonic()
     if now < self.next_gadget_attempt and ios == self.failed_ios:
       return False
-    if not gadget.setup_gadget(ios):
+    net = self.want_net and not ios
+    # the plain and iOS builds called exactly as before --net existed
+    if not (gadget.setup_gadget(ios, net=True) if net else gadget.setup_gadget(ios)):
       self.failed_ios = ios
+      if net:
+        # the link matters more than the network: build plain USB from now on
+        gadget.log.warning("jetlink: the gadget with the cable network would not build; plain USB until "
+                           "%s goes or the owner restarts", gadget.USB_NET_FLAG)
+        self.net_failed = True
+        self.want_net = False
       held = gadget.other_gadget() is not None
       self.next_gadget_attempt = now + (GADGET_HELD_RETRY if held else GADGET_SETUP_BACKOFF)
       return False
     self.failed_ios = None
     self.built_ios = ios
+    self.built_net = net
     self.publish()
     return True
 
@@ -397,7 +409,7 @@ class Owner:
     hardwared has the big cores parked, and the kernel never adds them later.
     Retried on NET_BACKOFF, STEER_TRIES times a bind: a core 6 that stays
     offline is no reason to run sudo every few seconds for a whole drive."""
-    if offroad or self.steered or not self.net_ready or self.steer_tries >= STEER_TRIES:
+    if offroad or self.steered or not self.net_ready or not self.built_ios or self.steer_tries >= STEER_TRIES:
       return
     now = time.monotonic()
     if now < self.next_steer:
@@ -871,6 +883,13 @@ class Owner:
     # charging keeps charging until the next plug
     self.port.update(configured=self.configured, charge=ios and self.settings.charge_phone())
 
+    # USB with the cable network beside the vendor interface: asked for by a
+    # file. A --net build that failed falls back to plain USB until it goes
+    wanted = not ios and gadget.usb_net_wanted()
+    if not wanted:
+      self.net_failed = False
+    self.want_net = wanted and not self.net_failed
+
     if self.switch_mode(offroad, ios):
       return
     self.attached = gadget.host_attached()
@@ -958,6 +977,10 @@ class Owner:
       self.publish()
     self.configured = self.attached
     if not self.built_ios:
+      if self.built_net:
+        # the cable network for other traffic: up after each bind, as for a
+        # phone, but nobody here listens on it and the link stays on FunctionFS
+        self.ensure_net()
       return
     self.ensure_net()
     if self.lender.lent:
@@ -996,19 +1019,25 @@ class Owner:
     What is built is learned once, onroad too: an iOS gadget taken for USB
     would lend a phone the endpoint files."""
     if self.built_ios is None:
-      self.built_ios = gadget.built_for_ios() if gadget.link_configured() else ios
+      configured = gadget.link_configured()
+      self.built_ios = gadget.built_for_ios() if configured else ios
+      self.built_net = gadget.built_for_net() if configured else (self.want_net and not ios)
       self.publish()
     # a failed build of the other mode left the gadget half built: build the
     # set mode again. A failure of the set mode itself is build()'s to retry
     half_built = self.failed_ios is not None and self.failed_ios != ios
-    if ios == self.built_ios and not half_built:
+    # USB both ways, with the cable network asked for or let go: a rebuild too
+    net_moved = not ios and self.built_ios is False and bool(self.built_net) != self.want_net
+    if ios == self.built_ios and not half_built and not net_moved:
       return False
-    if ios != self.built_ios:
+    if ios != self.built_ios or net_moved:
       # the way out of iOS whose USB build failed is retried onroad too: held
-      # for the drive, the comma would sit on iOS waiting for a phone
-      if not offroad and not (not ios and self.failed_ios is False):
+      # for the drive, the comma would sit on iOS waiting for a phone. The
+      # cable network alone always waits for the car to park
+      if not offroad and (ios == self.built_ios or not (not ios and self.failed_ios is False)):
         return False
-      if ios:
+      if not self.built_ios:
+        # leaving a USB gadget, whose endpoint files may be lent
         if self.worker_running():
           if self.shutting_down:
             return False   # the run asking the jetson to power off finishes first
@@ -1022,7 +1051,7 @@ class Owner:
           # gadget from under it, so it waits for the borrower to let go, when
           # the kernel unbinds
           if not self.switch_waiting:
-            gadget.log.warning("jetlink: the setting is now iOS; the gadget is still bound for a borrower "
+            gadget.log.warning("jetlink: the gadget is to be rebuilt; it is still bound for a borrower "
                                "from before this owner, rebuilding it once that lets go")
             self.switch_waiting = True
           return False
@@ -1030,7 +1059,8 @@ class Owner:
     if time.monotonic() < self.next_gadget_attempt and ios == self.failed_ios:
       return True   # this mode's last build failed; build() says when to try again
     self.stop_worker()   # bounded: WORKER_GRACE, then SIGKILL
-    gadget.log.warning("jetlink: the setting is now %s, rebuilding the gadget", 'iOS' if ios else 'USB')
+    gadget.log.warning("jetlink: the setting is now %s, rebuilding the gadget",
+                       'iOS' if ios else 'USB with the cable network' if self.want_net else 'USB')
     self.close_link()
     self.dialed = False
     self.build(ios)

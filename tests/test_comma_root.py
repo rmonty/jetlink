@@ -79,6 +79,7 @@ def test_the_old_path_forwards_to_the_script(tmp_path):
 @pytest.mark.parametrize('args, timeout', [
   (('gadget',), None),
   (('gadget', '--ios'), None),
+  (('gadget', '--net'), None),
   (('net',), None),
   (('teardown',), None),
   (('vm', 'apply'), None),
@@ -369,7 +370,7 @@ def test_rps_without_the_cable_network_says_so(tmp_path):
   assert 'no cable network interface' in result.stderr
 
 
-@pytest.mark.parametrize('args', [(), ('setup',), ('--ios',), ('gadget', '--net'), ('port',), ('port', 'on'), ('udc',),
+@pytest.mark.parametrize('args', [(), ('setup',), ('--ios',), ('gadget', '--both'), ('port',), ('port', 'on'), ('udc',),
                                   ('udc', 'on'), ('vm',), ('vm', 'undo'),
                                   ('draw',), ('draw', 'cut'), ('boot',), ('boot', 'a', 'b')])
 def test_anything_else_is_usage(tmp_path, args):

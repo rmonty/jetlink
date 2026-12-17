@@ -148,16 +148,47 @@ class TestTheTwoGadgets(unittest.TestCase):
       run.assert_called_with('gadget', '--ios')
       self.assertTrue(gadget.setup_gadget(False))
       run.assert_called_with('gadget')
+      self.assertTrue(gadget.setup_gadget(False, net=True))
+      run.assert_called_with('gadget', '--net')
+      # iOS carries the network already: net changes nothing there
+      self.assertTrue(gadget.setup_gadget(True, net=True))
+      run.assert_called_with('gadget', '--ios')
 
   def test_the_built_gadget_is_read_from_its_config(self):
     tmp = Path(tempfile.mkdtemp())
     config = tmp / 'configs' / 'c.1'
     config.mkdir(parents=True)
     (config / 'ffs.jetlink').touch()
+    (tmp / 'bcdDevice').write_text('0x0100\n')
     with unittest.mock.patch.object(gadget, 'GADGET_PATH', tmp):
       self.assertFalse(gadget.built_for_ios())
+      self.assertFalse(gadget.built_for_net())
       (config / 'ncm.usb0').symlink_to(tmp / 'functions' / 'ncm.usb0')
+      (tmp / 'bcdDevice').write_text('0x0101\n')
       self.assertTrue(gadget.built_for_ios())
+      self.assertFalse(gadget.built_for_net())
+
+  def test_usb_with_the_cable_network_is_told_from_ios_by_bcd_device(self):
+    tmp = Path(tempfile.mkdtemp())
+    config = tmp / 'configs' / 'c.1'
+    config.mkdir(parents=True)
+    (config / 'ffs.jetlink').touch()
+    (config / 'ncm.usb0').symlink_to(tmp / 'functions' / 'ncm.usb0')
+    (tmp / 'bcdDevice').write_text('0x0102\n')
+    with unittest.mock.patch.object(gadget, 'GADGET_PATH', tmp):
+      self.assertTrue(gadget.built_for_net())
+      self.assertFalse(gadget.built_for_ios())
+      # no bcdDevice to read: the network function alone is iOS, as before --net
+      (tmp / 'bcdDevice').unlink()
+      self.assertTrue(gadget.built_for_ios())
+      self.assertFalse(gadget.built_for_net())
+
+  def test_the_cable_network_is_asked_for_by_a_file(self):
+    flag = Path(tempfile.mkdtemp()) / 'jetlink-usb-net'
+    with unittest.mock.patch.object(gadget, 'USB_NET_FLAG', flag):
+      self.assertFalse(gadget.usb_net_wanted())
+      flag.touch()
+      self.assertTrue(gadget.usb_net_wanted())
 
 
   def test_another_bound_gadget_is_named(self):

@@ -146,6 +146,13 @@ UDC_PATH = Path(UDC_SYSFS)
 # the network function jetlink-root.sh gadget --ios adds after ffs.jetlink. Its
 # netdev is not usb0, which the modem holds, but whatever the kernel names it
 NET_FUNCTION = 'ncm.usb0'
+# jetlink-root.sh gadget --net: the USB gadget with that network function too,
+# for other traffic between the comma and the computer (the link itself stays
+# on the vendor interface). Its bcdDevice tells it from the iOS gadget, which
+# carries the same function. Asked for by USB_NET_FLAG existing, with the
+# Jetlink setting on USB; the owner rebuilds the gadget for it while parked
+USB_NET_BCD = '0x0102'
+USB_NET_FLAG = Path("/data/jetlink-usb-net")
 # written by jetlink/comma/jetlink-root.sh gadget, which the owner runs when the
 # link is on and there is no gadget: "ok", or "error: <reason>"
 GADGET_STATUS = Path("/dev/shm/jetlink-gadget")
@@ -375,20 +382,45 @@ def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mo
     time.sleep(HOST_POLL)
 
 
-def setup_gadget(ios: bool) -> bool:
-  """Create the gadget, for USB or iOS: there is none yet, or the setting
-  moved between the two. The script records "ok" or the reason itself, in
-  GADGET_STATUS, so a failure here reaches the offroad alert. Off AGNOS
-  there is nothing to create it with, and this is a False."""
-  if not root.run('gadget', *(['--ios'] if ios else [])):
+def setup_gadget(ios: bool, net: bool = False) -> bool:
+  """Create the gadget, for USB, USB with the cable network (net) or iOS:
+  there is none yet, or the setting moved between them. The script records
+  "ok" or the reason itself, in GADGET_STATUS, so a failure here reaches the
+  offroad alert. Off AGNOS there is nothing to create it with, and this is a
+  False."""
+  flag = ['--ios'] if ios else ['--net'] if net else []
+  if not root.run('gadget', *flag):
     return False
-  log.warning("jetlink: gadget set up for %s", 'iOS' if ios else 'USB')
+  log.warning("jetlink: gadget set up for %s", 'iOS' if ios else 'USB with the cable network' if net else 'USB')
   return link_configured()
 
 
-def built_for_ios() -> bool:
-  """Does the gadget carry the network function, as jetlink-root.sh gadget --ios builds it?"""
+def _has_net_function() -> bool:
   return os.path.lexists(GADGET_PATH / 'configs' / 'c.1' / NET_FUNCTION)
+
+
+def _bcd_device() -> str | None:
+  value = read(GADGET_PATH / 'bcdDevice')
+  return value.lower() if value else None
+
+
+def built_for_ios() -> bool:
+  """Was the gadget built by jetlink-root.sh gadget --ios? It carries the
+  network function and the iOS bcdDevice. A gadget from before --net existed
+  carries no 0x0102, so the network function alone still reads as iOS."""
+  return _has_net_function() and _bcd_device() != USB_NET_BCD
+
+
+def built_for_net() -> bool:
+  """Was the gadget built by jetlink-root.sh gadget --net: USB, with the cable
+  network beside the vendor interface?"""
+  return _has_net_function() and _bcd_device() == USB_NET_BCD
+
+
+def usb_net_wanted() -> bool:
+  """Is the cable network asked for beside the USB link? A file, not a param:
+  USB_NET_FLAG exists. Read twice a second, so a stat."""
+  return USB_NET_FLAG.exists()
 
 
 def net_up() -> bool:
