@@ -34,7 +34,8 @@
       #expect(lines.first == "  #  name                                         ref        built         size  state")
       let line = try #require(lines.first { $0.contains(RegistryFixture.ref.prefix(10)) })
       #expect(line.hasSuffix("downloaded") && line.contains("730 MB"), "\(line)")
-      #expect(lines.filter { $0.hasSuffix("  -") }.count == RegistryFixture.listed - 1)
+      // the others the index lists, and comma's small model after them
+      #expect(lines.filter { $0.hasSuffix("  -") }.count == RegistryFixture.listed - 1 + 1)
     }
 
     @Test func resolve() async throws {
