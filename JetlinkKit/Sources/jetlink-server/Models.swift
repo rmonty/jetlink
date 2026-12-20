@@ -92,10 +92,10 @@
               + "\(left(String(model.buildTime.prefix(10)), 10)) \(right(size, 7))  \(state[model.sha256 ?? ""] ?? "-")")
         }
         // Small models the index does not list: mixed with a big one, never driven.
-        for extra in payload.small ?? [] {
+        for extra in ExtraModel.all {
           console.out(
             "\(right("-", 3))  \(left(String(extra.name.prefix(44)), 44)) \(left(String(extra.sha256.prefix(10)), 10)) "
-              + "\(left("small", 10)) \(right("\(extra.bytes / megabyte) MB", 7))  \(state[extra.sha256] ?? "-")")
+              + "\(left("small", 10)) \(right("\(extra.size / megabyte) MB", 7))  \(state[extra.sha256] ?? "-")")
         }
       }
 

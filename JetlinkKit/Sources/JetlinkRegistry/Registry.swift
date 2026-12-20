@@ -110,7 +110,7 @@ public final class Registry: Sendable {
   /// The payload for a cache with no index in it yet.
   public static func emptyCatalog(error: String? = nil) -> CatalogEvent {
     CatalogEvent(
-      fetchedAt: nil, url: ModelIndex.url, defaultRef: ModelIndex.defaultBigModelRef, error: error, models: [], small: smallModels())
+      fetchedAt: nil, url: ModelIndex.url, defaultRef: ModelIndex.defaultBigModelRef, error: error, models: [])
   }
 
   /// The `catalog` event: the model index, fetched again when the kept one
@@ -169,12 +169,7 @@ public final class Registry: Sendable {
     // the index names its own default; the constant is for a cache with none
     let defaultRef = index.default ?? ModelIndex.defaultBigModelRef
     return CatalogEvent(
-      fetchedAt: fetchedAt, url: ModelIndex.url, defaultRef: defaultRef, error: error, models: models, small: Registry.smallModels())
-  }
-
-  /// The extra models the index does not list, for a catalog.
-  private static func smallModels() -> [CatalogSmallModel] {
-    ExtraModel.all.map { CatalogSmallModel(name: $0.name, sha256: $0.sha256, bytes: $0.size) }
+      fetchedAt: fetchedAt, url: ModelIndex.url, defaultRef: defaultRef, error: error, models: models)
   }
 
   // MARK: - lookups

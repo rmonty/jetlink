@@ -201,8 +201,7 @@ public final class ServerController: @unchecked Sendable {
     let cached = registry.cachedCatalog() ?? Registry.emptyCatalog()
     guard let error else { return cached }
     return CatalogEvent(
-      fetchedAt: cached.fetchedAt, url: cached.url, defaultRef: cached.defaultRef, error: error, models: cached.models,
-      small: cached.small)
+      fetchedAt: cached.fetchedAt, url: cached.url, defaultRef: cached.defaultRef, error: error, models: cached.models)
   }
 
   private func inventory(fresh: Bool = false) -> InventoryEvent {

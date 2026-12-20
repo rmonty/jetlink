@@ -1009,7 +1009,7 @@ function drawLibrary() {
     const date = m.build_time ? new Date(m.build_time).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '';
     return `<button type="button" class="row linkrow" data-ref="${esc(m.ref)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(m.name)}</b><span class="sub">${esc(date)}</span></span><span class="v">${right}</span><span class="chev" aria-hidden="true">›</span></button>`;
   });
-  const small = (cat.small || []).map(m => {
+  const small = SMALL_MODELS.map(m => {
     const dl = S.downloads[m.sha256];
     let right;
     if (dl && (dl.state === 'started' || dl.state === 'progress')) right = `<span class="badge t-info">${Math.round(dl.frac * 100)}%</span>`;
@@ -1087,10 +1087,13 @@ function openModel(sha) {
   });
 }
 
+// comma's own on-device model: the model index lists only big models, so the page knows this one's hash
+// and size (the same as the server's built-in list), and the server downloads it by hash.
+const SMALL_MODELS = [{ name: 'comma small model (on-device)', sha256: '350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82', bytes: 69671018 }];
 // A small model is downloaded to be mixed with a big one: it is never
 // prepared or picked to drive.
 function openSmall(sha) {
-  const m = S.catalog && (S.catalog.small || []).find(x => x.sha256 === sha);
+  const m = S.catalog && SMALL_MODELS.find(x => x.sha256 === sha);
   if (!m) return;
   const dl = S.downloads[sha];
   const going = dl && (dl.state === 'started' || dl.state === 'progress');
