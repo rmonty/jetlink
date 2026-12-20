@@ -275,7 +275,7 @@ struct IndexLookupTests {
     #expect(registry.name(for: small).name == "comma small model (on-device)")
     let pointer = try await registry.pointer(for: small)
     #expect(pointer.oid == small && pointer.size == 69_671_018)
-    #expect(registry.cachedCatalog()?.small?.map(\.sha256) == [small])
+    #expect(Registry.emptyCatalog().small?.map(\.sha256) == [small])
   }
 
   @Test func anImportTheIndexDoesNotNameKeepsItsOwnName() async throws {

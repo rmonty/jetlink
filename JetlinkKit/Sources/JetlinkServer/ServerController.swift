@@ -198,14 +198,7 @@ public final class ServerController: @unchecked Sendable {
   }
 
   private func catalogPayload(error: String? = nil) -> CatalogEvent {
-    let cached = registry.cachedCatalog()
-      ?? CatalogEvent(
-        fetchedAt: nil,
-        url: "",
-        defaultRef: "",
-        error: nil,
-        models: [],
-        small: ExtraModel.all.map { CatalogSmallModel(name: $0.name, sha256: $0.sha256, bytes: $0.size) })
+    let cached = registry.cachedCatalog() ?? Registry.emptyCatalog()
     guard let error else { return cached }
     return CatalogEvent(
       fetchedAt: cached.fetchedAt, url: cached.url, defaultRef: cached.defaultRef, error: error, models: cached.models,
