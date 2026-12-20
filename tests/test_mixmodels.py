@@ -152,7 +152,7 @@ def _make_inputs(sess, rng):
 
 
 def _run(sess, feeds):
-  return dict(zip([o.name for o in sess.get_outputs()], sess.run(None, feeds)))
+  return dict(zip([o.name for o in sess.get_outputs()], sess.run(None, feeds), strict=True))
 
 
 def _assert_mix_matches(mix_out, lat_out, long_out, lat_action_slice,
@@ -258,8 +258,14 @@ def test_build_mix_different_feat_widths_numeric(tmp_path):
   rng = np.random.default_rng(1)
   feeds = _make_inputs(sess_mix, rng)  # one set of inputs for all three runs, so differences are the models' own
   mix_out = _run(sess_mix, feeds)
-  lat_out = _run(sess_lat, {i.name: feeds[i.name] for i in sess_lat.get_inputs() if i.name in feeds} | {'state_feat_q': np.zeros(sess_lat.get_inputs()[[i.name for i in sess_lat.get_inputs()].index('state_feat_q')].shape, np.float32)})
-  long_out = _run(sess_long, {i.name: feeds[i.name] for i in sess_long.get_inputs() if i.name in feeds} | {'state_feat_q': np.zeros(sess_long.get_inputs()[[i.name for i in sess_long.get_inputs()].index('state_feat_q')].shape, np.float32)})
+  lat_in = [i.name for i in sess_lat.get_inputs()]
+  lat_feeds = {k: feeds[k] for k in lat_in if k in feeds}
+  lat_feeds['state_feat_q'] = np.zeros(sess_lat.get_inputs()[lat_in.index('state_feat_q')].shape, np.float32)
+  lat_out = _run(sess_lat, lat_feeds)
+  long_in = [i.name for i in sess_long.get_inputs()]
+  long_feeds = {k: feeds[k] for k in long_in if k in feeds}
+  long_feeds['state_feat_q'] = np.zeros(sess_long.get_inputs()[long_in.index('state_feat_q')].shape, np.float32)
+  long_out = _run(sess_long, long_feeds)
 
   _assert_mix_matches(mix_out, lat_out, long_out,
                       slice(0, ACTION_WIDTH),
@@ -290,8 +296,14 @@ def test_build_mix_slice_fallback_middle_action(tmp_path):
   rng = np.random.default_rng(2)
   feeds = _make_inputs(sess_mix, rng)  # one set of inputs for all three runs, so differences are the models' own
   mix_out = _run(sess_mix, feeds)
-  lat_out = _run(sess_lat, {i.name: feeds[i.name] for i in sess_lat.get_inputs() if i.name in feeds} | {'state_feat_q': np.zeros(sess_lat.get_inputs()[[i.name for i in sess_lat.get_inputs()].index('state_feat_q')].shape, np.float32)})
-  long_out = _run(sess_long, {i.name: feeds[i.name] for i in sess_long.get_inputs() if i.name in feeds} | {'state_feat_q': np.zeros(sess_long.get_inputs()[[i.name for i in sess_long.get_inputs()].index('state_feat_q')].shape, np.float32)})
+  lat_in = [i.name for i in sess_lat.get_inputs()]
+  lat_feeds = {k: feeds[k] for k in lat_in if k in feeds}
+  lat_feeds['state_feat_q'] = np.zeros(sess_lat.get_inputs()[lat_in.index('state_feat_q')].shape, np.float32)
+  lat_out = _run(sess_lat, lat_feeds)
+  long_in = [i.name for i in sess_long.get_inputs()]
+  long_feeds = {k: feeds[k] for k in long_in if k in feeds}
+  long_feeds['state_feat_q'] = np.zeros(sess_long.get_inputs()[long_in.index('state_feat_q')].shape, np.float32)
+  long_out = _run(sess_long, long_feeds)
 
   _assert_mix_matches(mix_out, lat_out, long_out,
                       slice(0, ACTION_WIDTH),

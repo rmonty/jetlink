@@ -33,6 +33,7 @@ version = { attr = "jetlink.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["scripts"]
 markers = ["real_aio: uses Linux AIO itself, not tests/aio_fakes.FakeAio"]
 
 # The fork's rule set (sunnypilot's pyproject.toml), so code moves between the

@@ -134,7 +134,7 @@ def check_pair(a: onnx.ModelProto, b: onnx.ModelProto) -> tuple[bool, list[str]]
   for label, m in (('first', a), ('second', b)):
     try:
       slices = read_output_slices(m)
-    except Exception as exc:  # noqa: BLE001 - report any metadata failure
+    except Exception as exc:
       problems.append(f'{label} model output_slices unreadable: {exc}')
       continue
     if 'action' not in slices:
@@ -180,7 +180,7 @@ def _infer_shapes(model: onnx.ModelProto) -> onnx.ModelProto:
   """Run ONNX shape inference on the model object (not a path)."""
   try:
     return onnx.shape_inference.infer_shapes(model)
-  except Exception:  # noqa: BLE001 - shape inference is best effort
+  except Exception:
     return model
 
 
@@ -402,7 +402,7 @@ def verify_with_ort(
 
   onnxruntime is imported lazily so the module works without it.
   """
-  import onnxruntime as ort  # noqa: PLC0415
+  import onnxruntime as ort
 
   rng = np.random.default_rng(seed)
   sess_mix = ort.InferenceSession(mix_path, providers=['CPUExecutionProvider'])
@@ -430,7 +430,9 @@ def verify_with_ort(
       if i.name == 'new_img':
         feeds[i.name] = (rng.integers(0, 256, shape) if dt == np.uint8 else rng.random(shape)).astype(dt)
       elif i.name == 'desire':
-        v = np.zeros(shape, dtype=dt); v[0] = 1; feeds[i.name] = v
+        v = np.zeros(shape, dtype=dt)
+        v[0] = 1
+        feeds[i.name] = v
       elif i.name == 'traffic_convention':
         feeds[i.name] = np.array([[1, 0]], dtype=dt).reshape(shape)
       else:
@@ -440,8 +442,12 @@ def verify_with_ort(
   mix_in = make_inputs(sess_mix)
   # Every model sees the same frames and the same shared queues (the mix feeds LAT LONG's queues, so the check
   # must too); only the feature queues are each model's own.
-  lat_feat = np.zeros([d if isinstance(d, int) else 1 for d in sess_lat.get_inputs()[[i.name for i in sess_lat.get_inputs()].index(FEAT_IN)].shape], dtype=np.float32)
-  long_feat = np.zeros([d if isinstance(d, int) else 1 for d in sess_long.get_inputs()[[i.name for i in sess_long.get_inputs()].index(FEAT_IN)].shape], dtype=np.float32)
+  lat_names = [i.name for i in sess_lat.get_inputs()]
+  lat_shape = sess_lat.get_inputs()[lat_names.index(FEAT_IN)].shape
+  lat_feat = np.zeros([d if isinstance(d, int) else 1 for d in lat_shape], dtype=np.float32)
+  long_names = [i.name for i in sess_long.get_inputs()]
+  long_shape = sess_long.get_inputs()[long_names.index(FEAT_IN)].shape
+  long_feat = np.zeros([d if isinstance(d, int) else 1 for d in long_shape], dtype=np.float32)
   lat_dt = {i.name: dtypes[i.type] for i in sess_lat.get_inputs()}
   long_dt = {i.name: dtypes[i.type] for i in sess_long.get_inputs()}
 
@@ -454,9 +460,9 @@ def verify_with_ort(
   max_gas = 0.0
   max_other = 0.0
   for _ in range(frames):
-    mix_out = dict(zip([o.name for o in sess_mix.get_outputs()], sess_mix.run(None, mix_in)))
-    lat_out = dict(zip([o.name for o in sess_lat.get_outputs()], sess_lat.run(None, sub_in(sess_lat, lat_feat, lat_dt))))
-    long_out = dict(zip([o.name for o in sess_long.get_outputs()], sess_long.run(None, sub_in(sess_long, long_feat, long_dt))))
+    mix_out = dict(zip([o.name for o in sess_mix.get_outputs()], sess_mix.run(None, mix_in), strict=True))
+    lat_out = dict(zip([o.name for o in sess_lat.get_outputs()], sess_lat.run(None, sub_in(sess_lat, lat_feat, lat_dt)), strict=True))
+    long_out = dict(zip([o.name for o in sess_long.get_outputs()], sess_long.run(None, sub_in(sess_long, long_feat, long_dt)), strict=True))
 
     mix_act = mix_out['outputs'][0, mix_act_sl]
     lat_act = lat_out['outputs'][0, lat_act_sl]

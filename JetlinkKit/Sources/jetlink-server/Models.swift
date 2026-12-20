@@ -156,7 +156,10 @@
       static let configuration = CommandConfiguration(
         abstract: "Build a model that steers like one and brakes like another, and print its sha256 and path.",
         discussion:
-          "Needs python3 with onnx and numpy (pip install onnx). Both models must be downloaded here. The result is imported like any model; nothing selects it automatically.")
+          """
+          Needs python3 with onnx and numpy (pip install onnx). Both models must be downloaded here.
+          The result is imported like any model; nothing selects it automatically.
+          """)
 
       @Option(help: ArgumentHelp("The sha256 of the model whose steering is used.", valueName: "sha256"))
       var lat: String
