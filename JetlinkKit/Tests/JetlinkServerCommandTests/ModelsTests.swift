@@ -77,6 +77,15 @@
       #expect(!FileManager.default.fileExists(atPath: parts.last ?? ""))
     }
 
+    @Test func mixRefusesWhatIsNotHere() async throws {
+      let tmp = try TemporaryDirectory()
+      let missing = String(repeating: "b", count: 64)
+      let bad = try await models(Models.Mix.self, ["--lat", "nothex", "--long", missing], cache: tmp)
+      #expect(bad.code == 1 && bad.err == "jetlink-server: --lat 'nothex' is not a 64 character sha256\n", "\(bad.err)")
+      let absent = try await models(Models.Mix.self, ["--lat", missing, "--long", missing], cache: tmp)
+      #expect(absent.code == 1 && absent.err.contains("is not downloaded here"), "\(absent.err)")
+    }
+
     @Test func fetchAndInventory() async throws {
       let tmp = try TemporaryDirectory()
       let blob = try Data(contentsOf: TinyModel.queued)

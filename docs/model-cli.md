@@ -41,6 +41,7 @@ jetlink models list      [--refresh] [--json]
 jetlink models resolve   REF [--json]
 jetlink models fetch     REF_OR_SHA256
 jetlink models import    PATH [--name NAME]
+jetlink models mix       --lat SHA256 --long SHA256 [--name NAME]
 jetlink models inventory [--json]
 jetlink models rm        SHA256 [--artifacts] [--model]
 jetlink models prepare   REF_OR_SHA256 [--backend auto|trt|ort] [--device D]
@@ -60,6 +61,7 @@ jetlink models prepare   REF_OR_SHA256 [--backend auto|trt|ort] [--device D]
 | `resolve` | Prints the SHA-256 and size in bytes the index gives a ref, listed or not. A lookup in the kept index, so it needs no network. |
 | `fetch` | Downloads the ONNX to a `.part` file, checks size and hash, renames it into place, and prints its path. An interrupted download starts over. |
 | `import` | Hashes and copies an ONNX file you already have into `<cache>/models/`, records its name, and prints the SHA-256 and path. |
+| `mix` | Builds a model from two downloaded ones: steering from `--lat`, gas and brake from `--long`. Runs `mixmodels.py` with `python3` (needs `pip install onnx`), imports the result like `import`, and prints its SHA-256 and path. Never selected automatically. |
 | `inventory` | Downloaded models, prepared engines with backend and device, and disk use. `*` marks the engine a server started here would load. `--json` prints the `inventory` event fields. |
 | `rm` | `--model` deletes the download, `--artifacts` every prepared engine; name at least one. A prepared engine keeps working after its download is removed. |
 | `prepare` | Fetches the model if needed, then builds an engine and loads it once, as `jetlink-server build` does. That makes it the model loaded last, which a server started on this cache preloads. |

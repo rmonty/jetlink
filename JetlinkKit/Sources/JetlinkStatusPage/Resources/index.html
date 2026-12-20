@@ -267,6 +267,8 @@ body.applying main { padding-bottom: calc(var(--tabbar) + 110px + env(safe-area-
 .login .card { padding: 26px 20px 22px; }
 .login h1 { font: 600 24px/1.2 var(--round); margin: 16px 0 4px; letter-spacing: -0.015em; }
 .login .host { color: var(--dim); margin: 0 0 22px; font-size: 14px; }
+.mix select, .mix input { width: 100%; min-height: 44px; padding: 0 12px; border-radius: 11px; border: 1px solid var(--line); background: var(--raise); color: var(--text); font-size: 16px; }
+.mix .field { margin-bottom: 10px; }
 .field { display: block; margin-bottom: 14px; }
 .field span { display: block; font-size: 13px; color: var(--dim); margin-bottom: 6px; }
 .field input { width: 100%; min-height: 48px; padding: 0 14px; border-radius: 11px; border: 1px solid var(--line); background: var(--raise); font-size: 17px; }
@@ -393,6 +395,16 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
       <section class="card">
         <h2>Model library <small id="lib-at"></small></h2>
         <div id="library"></div>
+      </section>
+      <section class="card mix" id="mix-card">
+        <h2>Mix two models</h2>
+        <label class="field"><span>Steering from</span><select id="mix-a"></select></label>
+        <label class="field"><span>Gas and brake from</span><select id="mix-b"></select></label>
+        <label class="field"><span>Name</span><input id="mix-name" type="text" maxlength="80" autocomplete="off"></label>
+        <div class="btns"><button type="button" class="btn primary" id="mix-go">Build</button></div>
+        <div class="why" id="mix-why" hidden></div>
+        <p class="note" id="mix-status" hidden></p>
+        <p class="note">Mixed models are experimental. They are never selected automatically: pick one yourself, then prepare it.</p>
       </section>
       <section class="card wide">
         <h2>Speed test</h2>
@@ -926,6 +938,55 @@ function drawModels() {
   }).join('');
 }
 
+// The two pickers list the downloaded models; they are rebuilt only when that
+// list changes, so a choice or a half-typed name survives a redraw.
+let mixModels = '';
+function mixDefaultName() {
+  return $('mix-a').value && $('mix-b').value ? label($('mix-a').value) + ' + ' + label($('mix-b').value) : '';
+}
+function drawMix() {
+  if (S.tab !== 'models') return;
+  const a = $('mix-a'), b = $('mix-b'), models = S.inventory ? S.inventory.models : [];
+  const key = models.map(m => m.sha256 + label(m.sha256)).join();
+  if (key !== mixModels) {
+    const [pa, pb] = [a.value, b.value];
+    mixModels = key;
+    const options = models.map(m => `<option value="${esc(m.sha256)}">${esc(label(m.sha256))}</option>`).join('');
+    a.innerHTML = options;
+    b.innerHTML = options;
+    if (models.some(m => m.sha256 === pa)) a.value = pa;
+    if (models.some(m => m.sha256 === pb)) b.value = pb;
+    else if (models.length > 1) b.value = models[1].sha256;
+  }
+  $('mix-name').placeholder = mixDefaultName();
+  const running = busyTask();
+  const why = blocked()
+    || (running ? 'Wait for the run in progress.' : '')
+    || (models.length < 2 ? 'Download two models first.' : '')
+    || (a.value === b.value ? 'Pick two different models.' : '');
+  $('mix-go').disabled = !!why;
+  $('mix-why').hidden = !why;
+  $('mix-why').textContent = why;
+  const t = S.task, line = $('mix-status');
+  line.hidden = !t || t.kind !== 'mix' || t.state === 'none';
+  if (line.hidden) return;
+  const last = (t.lines || []).filter(x => x.trim()).slice(-1)[0] || '';
+  line.textContent = t.state === 'running' ? 'Mixing, this takes a minute or two. ' + last
+    : t.state === 'done' ? 'Done: the mixed model is in the list above.'
+    : 'Mixing failed. ' + last;
+}
+
+async function mixGo() {
+  const lat = $('mix-a').value, long = $('mix-b').value, name = $('mix-name').value.trim() || mixDefaultName();
+  try {
+    await api('POST', 'api/action', { action: 'mix', lat, long, name });
+    S.task = { state: 'running', kind: 'mix', started_at: Date.now() / 1000, lines: [] };
+    watchTask(true);
+    mark('mix', 'system', 'settings');
+    toast('Mixing');
+  } catch (err) { toast(err.message); }
+}
+
 function drawLibrary() {
   if (S.tab !== 'models') return;
   const box = $('library'), cat = S.catalog, why = controls() ? '' : blocked();
@@ -1258,7 +1319,9 @@ function drawTask() {
   box.hidden = !t || t.state === 'none';
   if (box.hidden) return;
   const [text, tone] = { running: ['Running', 'info'], done: ['Done', 'good'], failed: ['Failed', 'bad'], lost: ['Stopped', 'warn'] }[t.state] || [t.state, ''];
-  $('task-t').textContent = t.kind === 'update' ? (t.state === 'running' ? 'Updating' : 'Update') : (t.state === 'running' ? 'Applying the settings' : 'Settings');
+  $('task-t').textContent = t.kind === 'update' ? (t.state === 'running' ? 'Updating' : 'Update')
+    : t.kind === 'mix' ? 'Mixing models'
+    : (t.state === 'running' ? 'Applying the settings' : 'Settings');
   $('task-s').textContent = t.started_at ? 'Started ' + clock(t.started_at) + (t.finished_at ? ', finished ' + clock(t.finished_at) : '') : '';
   badge($('task-b'), text, tone);
   const pre = $('task-log');
@@ -1307,11 +1370,16 @@ function watchTask(now) {
       try {
         const was = S.task && S.task.state;
         S.task = await api('GET', 'api/task');
-        mark('system', 'settings');
+        mark('system', 'settings', 'mix');
         if (S.task.state !== 'running') {
           if (was === 'running') {
             const ok = S.task.state === 'done';
-            toast(S.task.kind === 'update' ? (ok ? 'Updated' : 'The update failed') : (ok ? 'Changes applied' : 'The changes failed'));
+            if (S.task.kind === 'mix') {
+              toast(ok ? 'Mixed model added' : 'Mixing failed');
+              command({ cmd: 'inventory' }).catch(() => {});
+            } else {
+              toast(S.task.kind === 'update' ? (ok ? 'Updated' : 'The update failed') : (ok ? 'Changes applied' : 'The changes failed'));
+            }
             loadSystem();
           }
           return;
@@ -1462,7 +1530,7 @@ window.addEventListener('hashchange', () => go(location.hash.slice(1)));
 
 const DRAW = {
   status: drawStatus, budget: drawBudget, host: drawHost, hw: drawHw,
-  models: drawModels, library: drawLibrary, bench: drawBench,
+  models: drawModels, mix: drawMix, library: drawLibrary, bench: drawBench,
   settings: drawSettings, system: drawSystem,
 };
 
@@ -1490,6 +1558,7 @@ async function tapped(t) {
   if (t.dataset.v && t.closest('#seg-pmode')) return setDraft('power_mode', t.dataset.v);
   if (t.dataset.v && t.closest('#seg-gpumax')) return setDraft('gpu_max', t.dataset.v);
   switch (t.id) {
+    case 'mix-go': return mixGo();
     case 'lib-load':
       S.libLoading = true; mark('library');
       try { await command({ cmd: 'catalog', refresh: !!S.catalog }); } catch (err) { toast(err.message); S.libLoading = false; mark('library'); }
@@ -1537,19 +1606,20 @@ $('reset-defaults').addEventListener('click', () => {
   for (const [k, v] of Object.entries((S.system && S.system.defaults) || {})) setDraft(k, v);
 });
 $('hw-more').addEventListener('toggle', () => mark('hw'));
+for (const id of ['mix-a', 'mix-b']) $(id).addEventListener('change', () => mark('mix'));
 
 // -- the event stream ------------------------------------------------------------
 
 function handle(m) {
   switch (m.event) {
-    case 'host': S.host = m; mark('host', 'hw', 'status', 'models', 'settings', 'system'); break;
+    case 'host': S.host = m; mark('host', 'hw', 'status', 'models', 'mix', 'settings', 'system'); break;
     case 'hello':
       if (S.hello && S.hello.version !== m.version) toast('Now running ' + m.version);
       S.hello = m; mark('system'); break;
     case 'server': S.server = m; mark('status', 'system'); break;
     case 'link': S.link = m; mark('status', 'budget', 'models', 'library', 'bench', 'settings', 'system'); break;
     case 'engine': S.engine = m; mark('status', 'models', 'bench'); break;
-    case 'inventory': S.inventory = m; mark('status', 'models', 'library'); break;
+    case 'inventory': S.inventory = m; mark('status', 'models', 'mix', 'library'); break;
     case 'catalog': S.catalog = m; S.libLoading = false; mark('library', 'status'); break;
     case 'download':
       S.downloads[m.sha256] = m;

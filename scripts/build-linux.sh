@@ -273,6 +273,8 @@ step_server() {
   # the installer's own unit and rules, as they are in this tree
   cp "$ROOT/scripts/jetlink-server.service" "$stage/share/jetlink/systemd/"
   cp "$ROOT"/scripts/99-jetlink-*.rules "$stage/share/jetlink/udev/"
+  # what `jetlink models mix` runs, found beside bin/
+  cp "$ROOT/scripts/mixmodels.py" "$stage/share/jetlink/"
   cp "$ROOT/LICENSE" "$stage/"
   echo "$version" >"$stage/VERSION"
   # no onnxruntime: a TensorRT host needs none

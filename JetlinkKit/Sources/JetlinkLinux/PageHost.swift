@@ -256,11 +256,29 @@
         try startTask(kind: "update", [jetlink, "update"])
         log.info("web page: updating")
         return [:]
+      case .mix:
+        throw .refused("Say which two models to mix.")
       case .checkUpdate:
         return try checkUpdate()
       case .keepAwake:
         return try keepAwake(seconds ?? 0)
       }
+    }
+
+    /// A model that steers like `lat` and brakes like `long`, built by
+    /// `jetlink models mix` as a run, so the page shows it in `task()`.
+    public func mix(lat: String, long: String, name: String?) throws(PageSystemError) -> [String: Any] {
+      guard answers() != nil else { throw .refused("Jetlink is not installed here, so there is nothing to mix with.") }
+      func digest(_ value: String) -> Bool { value.count == 64 && value.allSatisfy { $0.isNumber || ("a"..."f").contains($0) } }
+      guard digest(lat), digest(long) else { throw .refused("Pick two downloaded models to mix.") }
+      guard lat != long else { throw .refused("Pick two different models to mix.") }
+      var argv = [jetlink, "models", "mix", "--lat", lat, "--long", long]
+      if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+        argv.append("--name=" + String(name.prefix(80)))
+      }
+      try startTask(kind: "mix", argv)
+      log.info("web page: mixing models")
+      return [:]
     }
 
     /// The newest release, as `jetlink update` finds it, and whether it is

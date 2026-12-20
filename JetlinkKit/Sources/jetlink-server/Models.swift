@@ -12,7 +12,7 @@
     static let configuration = CommandConfiguration(
       abstract: "Large driving models: what exists, what is here, and how to get it.",
       discussion: "Exit codes: 0 ok, 1 refused or not found, 2 a network failure, 3 bytes that did not verify.",
-      subcommands: [List.self, Resolve.self, Fetch.self, Import.self, Inventory.self, Remove.self, Prepare.self])
+      subcommands: [List.self, Resolve.self, Fetch.self, Import.self, Mix.self, Inventory.self, Remove.self, Prepare.self])
   }
 
   /// Where a models command writes: `out` a line a script reads, `err`
@@ -152,6 +152,63 @@
       }
     }
 
+    struct Mix: ModelsCommand {
+      static let configuration = CommandConfiguration(
+        abstract: "Build a model that steers like one and brakes like another, and print its sha256 and path.",
+        discussion:
+          "Needs python3 with onnx and numpy (pip install onnx). Both models must be downloaded here. The result is imported like any model; nothing selects it automatically.")
+
+      @Option(help: ArgumentHelp("The sha256 of the model whose steering is used.", valueName: "sha256"))
+      var lat: String
+      @Option(help: ArgumentHelp("The sha256 of the model whose gas and brake are used.", valueName: "sha256"))
+      var long: String
+      @Option(help: "What to call it. Default: both names joined with a plus.")
+      var name: String?
+      @OptionGroup var cache: CacheArguments
+
+      func run(_ registry: Registry, _ console: Console) async throws {
+        for (flag, sha256) in [("--lat", lat), ("--long", long)] {
+          guard CacheLayout.isSHA256(sha256) else { throw HostError.invalid("\(flag) '\(sha256)' is not a 64 character sha256") }
+        }
+        let latPath = try registry.modelPath(sha256: lat)
+        let longPath = try registry.modelPath(sha256: long)
+        for (sha256, path) in [(lat, latPath), (long, longPath)] {
+          guard FileManager.default.fileExists(atPath: path.path) else {
+            throw HostError.invalid("model \(sha256.prefix(16)) is not downloaded here; fetch it first")
+          }
+        }
+        guard let script = mixScript() else {
+          throw HostError.failed("mixmodels.py is not installed; set JETLINK_MIXMODELS to its path, or reinstall Jetlink")
+        }
+        let probe = await runProcess(["python3", "-c", "import onnx, numpy"])
+        guard probe.status == 0 else {
+          throw HostError.failed("mixing needs python3 with the onnx and numpy packages: run 'pip install onnx' (python3 said: \(lastLine(probe.output)))")
+        }
+
+        var names: [String: String] = [:]
+        for model in registry.inventory(artifactTag: nil, artifactSuffix: "", loaded: nil).models {
+          if let known = model.name, !known.isEmpty { names[model.sha256] = known }
+        }
+        let called = name.flatMap { $0.isEmpty ? nil : $0 } ?? "\(names[lat] ?? String(lat.prefix(8))) + \(names[long] ?? String(long.prefix(8)))"
+
+        try FileManager.default.createDirectory(at: registry.layout.root, withIntermediateDirectories: true)
+        let temporary = registry.layout.root.appending(path: "mix-\(UUID().uuidString).onnx")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+
+        console.err("mixing: steering from \(lat.prefix(16)), gas and brake from \(long.prefix(16))\n")
+        let built = await runProcess(["python3", script.path, latPath.path, longPath.path, temporary.path])
+        console.err(built.output.hasSuffix("\n") ? built.output : built.output + "\n")
+        guard built.status == 0 else { throw HostError.failed("mixing failed: \(lastLine(built.output))") }
+
+        let total =
+          (try? FileManager.default.attributesOfItem(atPath: temporary.path))
+          .flatMap { ($0[.size] as? NSNumber)?.int64Value } ?? 0
+        let local = try await registry.importModel(at: temporary, name: called, progress: progressLine(total: total, console))
+        console.err("\n")
+        console.out("\(local.sha256) \(try registry.modelPath(sha256: local.sha256).path)")
+      }
+    }
+
     struct Inventory: ModelsCommand {
       static let configuration = CommandConfiguration(abstract: "What this cache holds.")
 
@@ -241,6 +298,47 @@
     let path = try await registry.fetch(pointer: pointer, progress: progressLine(total: pointer.size, console))
     console.err("\n")
     return path
+  }
+
+  /// Where mixmodels.py is: JETLINK_MIXMODELS, then the release's share
+  /// folder beside bin/, then the installer's.
+  private func mixScript() -> URL? {
+    var candidates: [String] = []
+    if let set = ProcessInfo.processInfo.environment["JETLINK_MIXMODELS"], !set.isEmpty { candidates.append(set) }
+    if let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+      candidates.append(executable.deletingLastPathComponent().deletingLastPathComponent().appending(path: "share/jetlink/mixmodels.py").path)
+    }
+    candidates.append("/usr/local/share/jetlink/mixmodels.py")
+    return candidates.first { FileManager.default.isReadableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+  }
+
+  /// A command's exit status and its stdout and stderr together; 127 when it
+  /// cannot start.
+  private func runProcess(_ argv: [String]) async -> (status: Int32, output: String) {
+    await withCheckedContinuation { (continuation: CheckedContinuation<(status: Int32, output: String), Never>) in
+      DispatchQueue.global().async {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = argv
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+          try process.run()
+        } catch {
+          continuation.resume(returning: (127, "\(error)"))
+          return
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        continuation.resume(returning: (process.terminationStatus, String(decoding: data, as: UTF8.self)))
+      }
+    }
+  }
+
+  /// The last non-empty line of some output.
+  private func lastLine(_ text: String) -> String {
+    text.split(whereSeparator: \.isNewline).last.map(String.init) ?? "no output"
   }
 
   /// "\r 42% 321/730 MB" on stderr at each whole percent.

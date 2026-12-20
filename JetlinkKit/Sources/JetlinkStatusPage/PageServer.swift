@@ -368,7 +368,12 @@
         guard let action = (body["action"] as? String).flatMap(PageAction.init(rawValue:)) else { return PageResponse.error(400, "Say which action.") }
         if action.interruptsComma && feed.isDriving { return PageServer.parkedOnly }
         do {
-          var reply = try system.perform(action, seconds: (body["seconds"] as? NSNumber)?.intValue)
+          var reply: [String: Any]
+          if action == .mix {
+            reply = try system.mix(lat: body["lat"] as? String ?? "", long: body["long"] as? String ?? "", name: body["name"] as? String)
+          } else {
+            reply = try system.perform(action, seconds: (body["seconds"] as? NSNumber)?.intValue)
+          }
           reply["ok"] = true
           return PageResponse.json(200, reply)
         } catch {

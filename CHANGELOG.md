@@ -1,4 +1,9 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Unreleased
+==========
+**Jetson**
+* **Mix two models.** The Models tab on the web page builds a model that steers like one and uses another's gas and brake, from two downloaded models. It is added to the list like an imported one and is never selected automatically. Also `jetlink models mix`. Needs `pip install onnx` on the Jetson.
+
 Jetlink v0.11.2
 ===============
 **Jetson**

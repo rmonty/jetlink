@@ -100,6 +100,20 @@ The same commands on a built `jetlink-server`: `jetlink-server models list
 Disk use: `jetlink models inventory` (installer), `jetlink-server models
 inventory`, or **Models** in the apps.
 
+## Mix two models
+
+On the web page's Models tab, **Mix two models** builds a model that steers like
+one downloaded model and uses the gas and brake of another. Pick both, name it,
+and press Build; it takes a minute or two, only while parked, and the result
+appears in the list like an imported model. Mixed models are experimental and
+are never selected automatically: pick one yourself and prepare it.
+
+Mixing needs python3 with the `onnx` and `numpy` packages on the computer
+running the server (`pip install onnx`; the installer does not add them). From a
+terminal: `jetlink models mix --lat SHA256 --long SHA256 [--name NAME]`. The
+server finds `mixmodels.py` in `share/jetlink/` beside its `bin/` folder, or
+at the path in `JETLINK_MIXMODELS`.
+
 ## Commands
 
 Listing, fetching, importing, preparing and deleting models:
