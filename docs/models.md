@@ -103,7 +103,11 @@ inventory`, or **Models** in the apps.
 ## Mix two models
 
 On the web page's Models tab, **Mix two models** builds a model that steers like
-one downloaded model and uses the gas and brake of another. Pick both, name it,
+one downloaded model and uses the gas and brake of another. Either can be
+comma's small on-device model (listed in the library as a small model; download
+it there, or `jetlink models fetch 350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82`),
+mixed with a big one. A small model cannot be prepared or driven on its own.
+Pick both, name it,
 and press Build; it takes a minute or two, only while parked, and the result
 appears in the list like an imported model. Mixed models are experimental and
 are never selected automatically: pick one yourself and prepare it.

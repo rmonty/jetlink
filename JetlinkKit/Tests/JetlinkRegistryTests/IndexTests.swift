@@ -267,6 +267,17 @@ struct IndexLookupTests {
     #expect(registry.size(for: loose) != nil && registry.ref(for: loose) == nil)
   }
 
+  @Test func theSmallModelIsSizedWithoutTheIndex() async throws {
+    let (registry, _, tmp) = try await registry()
+    defer { withExtendedLifetime(tmp) {} }
+    let small = "350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82"
+    #expect(registry.size(for: small) == 69_671_018)
+    #expect(registry.name(for: small).name == "comma small model (on-device)")
+    let pointer = try await registry.pointer(for: small)
+    #expect(pointer.oid == small && pointer.size == 69_671_018)
+    #expect(registry.cachedCatalog()?.small?.map(\.sha256) == [small])
+  }
+
   @Test func anImportTheIndexDoesNotNameKeepsItsOwnName() async throws {
     let (registry, _, tmp) = try await registry()
     let file = tmp.url.appending(path: "mine.onnx")

@@ -239,13 +239,17 @@ public struct InventoryModel: Codable, Sendable, Equatable, Identifiable {
   public let path: String
   public let name: String?
   public let ref: String?
+  /// "small" for comma's own on-device model, which can be mixed with a big
+  /// one but never driven on its own; nil for a big model.
+  public let kind: String?
 
-  public init(sha256: String, bytes: Int64, path: String, name: String?, ref: String?) {
+  public init(sha256: String, bytes: Int64, path: String, name: String?, ref: String?, kind: String? = nil) {
     self.sha256 = sha256
     self.bytes = bytes
     self.path = path
     self.name = name
     self.ref = ref
+    self.kind = kind
   }
 }
 
@@ -341,19 +345,39 @@ public struct CatalogModel: Codable, Sendable, Equatable, Identifiable {
   }
 }
 
+/// A model the index does not list, known by its hash alone: comma's small
+/// on-device model. It is downloaded and mixed, not driven.
+public struct CatalogSmallModel: Codable, Sendable, Equatable, Identifiable {
+  public var id: String { sha256 }
+  public let name: String
+  public let sha256: String
+  public let bytes: Int64
+
+  public init(name: String, sha256: String, bytes: Int64) {
+    self.name = name
+    self.sha256 = sha256
+    self.bytes = bytes
+  }
+}
+
 public struct CatalogEvent: Codable, Sendable, Equatable {
   public let fetchedAt: Double?
   public let url: String
   public let defaultRef: String
   public let error: String?
   public let models: [CatalogModel]
+  /// The small models the index does not list; nil from a server that predates them.
+  public let small: [CatalogSmallModel]?
 
-  public init(fetchedAt: Double?, url: String, defaultRef: String, error: String?, models: [CatalogModel]) {
+  public init(
+    fetchedAt: Double?, url: String, defaultRef: String, error: String?, models: [CatalogModel], small: [CatalogSmallModel]? = nil
+  ) {
     self.fetchedAt = fetchedAt
     self.url = url
     self.defaultRef = defaultRef
     self.error = error
     self.models = models
+    self.small = small
   }
 }
 

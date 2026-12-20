@@ -930,7 +930,8 @@ function drawModels() {
     const current = arts.find(a => a.current);
     const bytes = (model ? model.bytes : 0) + arts.reduce((n, a) => n + a.bytes, 0);
     const busy = e.sha256 === sha && preparing(e);
-    const [tag, tone] = inv.loaded === sha ? ['In use', 'good'] : busy ? ['Preparing', 'info'] : current ? ['Ready', ''] : [arts.length ? 'Other runtime' : 'Not prepared', ''];
+    const isSmall = model && model.kind === 'small';
+    const [tag, tone] = isSmall ? ['Small model', ''] : inv.loaded === sha ? ['In use', 'good'] : busy ? ['Preparing', 'info'] : current ? ['Ready', ''] : [arts.length ? 'Other runtime' : 'Not prepared', ''];
     const built = current && current.build_seconds ? ', built in ' + Math.round(current.build_seconds) + ' s' : '';
     return `<button type="button" class="row linkrow" data-model="${esc(sha)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(label(sha))}</b>` +
       `<span class="sub">${size(bytes)}${built}</span></span>` +
@@ -1008,8 +1009,16 @@ function drawLibrary() {
     const date = m.build_time ? new Date(m.build_time).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '';
     return `<button type="button" class="row linkrow" data-ref="${esc(m.ref)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(m.name)}</b><span class="sub">${esc(date)}</span></span><span class="v">${right}</span><span class="chev" aria-hidden="true">›</span></button>`;
   });
+  const small = (cat.small || []).map(m => {
+    const dl = S.downloads[m.sha256];
+    let right;
+    if (dl && (dl.state === 'started' || dl.state === 'progress')) right = `<span class="badge t-info">${Math.round(dl.frac * 100)}%</span>`;
+    else if (have.has(m.sha256)) right = '<span class="badge t-good">Downloaded</span>';
+    else right = `<span class="sub">${size(m.bytes)}</span>`;
+    return `<button type="button" class="row linkrow" data-small="${esc(m.sha256)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(m.name)}</b><span class="sub">small model, for mixing</span></span><span class="v">${right}</span><span class="chev" aria-hidden="true">›</span></button>`;
+  });
   box.innerHTML = (cat.error ? `<div class="why">The list could not be refreshed: ${esc(cat.error)}</div>` : '') +
-    (rows.join('') || '<div class="empty">The library is empty.</div>') +
+    (rows.concat(small).join('') || '<div class="empty">The library is empty.</div>') +
     `<div class="btns"><button type="button" class="btn small" id="lib-load"${why || S.libLoading ? ' disabled' : ''}>${S.libLoading ? 'Checking' : 'Check again'}</button></div>`;
 }
 
@@ -1051,8 +1060,9 @@ function openModel(sha) {
     arts.length ? `${arts.length === 1 ? 'Its engine takes' : 'Its ' + arts.length + ' engines take'} ${size(artBytes)}.` : 'It has no engine yet.',
     current && current.built_at ? `Built ${new Date(current.built_at).toLocaleDateString()}.` : '',
   ].filter(Boolean).join(' ');
+  const small = model && model.kind === 'small';
   const actions = [];
-  if (!inUse && (model || current)) actions.push({ text: current ? 'Load it' : 'Prepare it', tone: 'primary', disabled: why, run: async () => {
+  if (!small && !inUse && (model || current)) actions.push({ text: current ? 'Load it' : 'Prepare it', tone: 'primary', disabled: why, run: async () => {
     await command({ cmd: 'prepare', sha256: sha });
     toast((current ? 'Loading ' : 'Preparing ') + label(sha));
     go('status');
@@ -1070,9 +1080,39 @@ function openModel(sha) {
   sheet({
     title: label(sha),
     body: `<p>${esc(facts)}</p>` +
-      (inUse ? '<p>It is loaded now.</p>' : current ? '<p>Loading takes a few seconds.</p>'
+      (small ? '<p>A small model: it cannot drive here. Use it in Mix two models.</p>' : inUse ? '<p>It is loaded now.</p>' : current ? '<p>Loading takes a few seconds.</p>'
         : '<p>Preparing builds its engine now, so the car does not wait for it later. It takes several minutes and the whole GPU.</p>') +
       `<p class="sub mono">${esc(sha)}</p>` + (why ? `<div class="why">${esc(why)}</div>` : ''),
+    actions,
+  });
+}
+
+// A small model is downloaded to be mixed with a big one: it is never
+// prepared or picked to drive.
+function openSmall(sha) {
+  const m = S.catalog && (S.catalog.small || []).find(x => x.sha256 === sha);
+  if (!m) return;
+  const dl = S.downloads[sha];
+  const going = dl && (dl.state === 'started' || dl.state === 'progress');
+  const have = S.inventory && S.inventory.models.some(x => x.sha256 === sha);
+  const why = blocked({ idle: true });
+  const actions = [];
+  if (going) {
+    actions.push({ text: 'Stop the download', tone: 'danger', run: async () => { await command({ cmd: 'cancel_download', sha256: sha }); toast('Stopped the download'); } });
+  } else if (have) {
+    actions.push({ text: 'Open it', tone: 'primary', run: async () => { openModel(sha); return 'keep'; } });
+  } else {
+    actions.push({ text: 'Download', tone: 'primary', disabled: why, run: async () => {
+      await command({ cmd: 'download', sha256: sha });
+      toast('Downloading ' + m.name);
+    } });
+  }
+  sheet({
+    title: m.name,
+    body: `<p>The small model that runs on the comma itself. It cannot drive here: download it, then pick it in Mix two models to combine it with a big model.</p>` +
+      (have ? '<p>It is on this ' + machine() + '.</p>' : `<p>${m.bytes ? size(m.bytes) + ' to download.' : ''}</p>`) +
+      (going ? `<div class="progress"><i style="width:${(dl.frac * 100).toFixed(1)}%"></i></div><p class="note">${size(dl.bytes)} of ${size(dl.total)}${dl.rate_bps ? ', ' + (dl.rate_bps / 1e6).toFixed(1) + ' MB/s' : ''}</p>` : '') +
+      (why && !going && !have ? `<div class="why">${esc(why)}</div>` : ''),
     actions,
   });
 }
@@ -1539,6 +1579,7 @@ const DRAW = {
 async function tapped(t) {
   if (t.dataset.model) return openModel(t.dataset.model);
   if (t.dataset.ref) return openLibrary(t.dataset.ref);
+  if (t.dataset.small) return openSmall(t.dataset.small);
   if (t.dataset.act) return powerAction(t.dataset.act);
   if (t.dataset.bench) {
     try { await command({ cmd: 'benchmark', seconds: Number(t.dataset.bench) }); toast('Speed test started'); } catch (err) { toast(err.message); }

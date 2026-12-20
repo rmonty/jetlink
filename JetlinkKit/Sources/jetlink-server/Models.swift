@@ -66,7 +66,7 @@
 
   extension Models {
     struct List: ModelsCommand {
-      static let configuration = CommandConfiguration(abstract: "The big models the model index lists.")
+      static let configuration = CommandConfiguration(abstract: "The big models the model index lists, then the small models it does not.")
 
       @Flag(help: "Refetch the model index.")
       var refresh = false
@@ -90,6 +90,12 @@
           console.out(
             "\(right("\(model.index)", 3))  \(left(String(model.name.prefix(44)), 44)) \(left(String(model.ref.prefix(10)), 10)) "
               + "\(left(String(model.buildTime.prefix(10)), 10)) \(right(size, 7))  \(state[model.sha256 ?? ""] ?? "-")")
+        }
+        // Small models the index does not list: mixed with a big one, never driven.
+        for extra in payload.small ?? [] {
+          console.out(
+            "\(right("-", 3))  \(left(String(extra.name.prefix(44)), 44)) \(left(String(extra.sha256.prefix(10)), 10)) "
+              + "\(left("small", 10)) \(right("\(extra.bytes / megabyte) MB", 7))  \(state[extra.sha256] ?? "-")")
         }
       }
 

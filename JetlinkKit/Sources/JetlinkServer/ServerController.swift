@@ -198,9 +198,14 @@ public final class ServerController: @unchecked Sendable {
   }
 
   private func catalogPayload(error: String? = nil) -> CatalogEvent {
-    let cached = registry.cachedCatalog() ?? CatalogEvent(fetchedAt: nil, url: "", defaultRef: "", error: nil, models: [])
+    let cached = registry.cachedCatalog()
+      ?? CatalogEvent(
+        fetchedAt: nil, url: "", defaultRef: "", error: nil, models: [],
+        small: ExtraModel.all.map { CatalogSmallModel(name: $0.name, sha256: $0.sha256, bytes: $0.size) })
     guard let error else { return cached }
-    return CatalogEvent(fetchedAt: cached.fetchedAt, url: cached.url, defaultRef: cached.defaultRef, error: error, models: cached.models)
+    return CatalogEvent(
+      fetchedAt: cached.fetchedAt, url: cached.url, defaultRef: cached.defaultRef, error: error, models: cached.models,
+      small: cached.small)
   }
 
   private func inventory(fresh: Bool = false) -> InventoryEvent {
@@ -614,6 +619,9 @@ public final class ServerController: @unchecked Sendable {
   /// catalog row the user chose, for a model two rows share.
   private func prepare(_ sha256: String, frameSkip: Int, ref: String? = nil) async throws -> [String: JSONValue] {
     guard CacheLayout.isSHA256(sha256) else { throw ControlError.refused("sha256 must be a lowercase SHA-256 digest") }
+    if ExtraModel.find(sha256: sha256) != nil {
+      throw ControlError.refused("a small model is only mixed with a big one, not driven: pick a big model")
+    }
     let entry = try server.cache.entry(sha256)
     let modelPath = try server.cache.modelPath(sha256)
     if !entry.exists && !FileManager.default.fileExists(atPath: modelPath.path) {

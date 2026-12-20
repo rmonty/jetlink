@@ -109,7 +109,8 @@ public final class Registry: Sendable {
 
   /// The payload for a cache with no index in it yet.
   public static func emptyCatalog(error: String? = nil) -> CatalogEvent {
-    CatalogEvent(fetchedAt: nil, url: ModelIndex.url, defaultRef: ModelIndex.defaultBigModelRef, error: error, models: [])
+    CatalogEvent(
+      fetchedAt: nil, url: ModelIndex.url, defaultRef: ModelIndex.defaultBigModelRef, error: error, models: [], small: smallModels())
   }
 
   /// The `catalog` event: the model index, fetched again when the kept one
@@ -167,7 +168,13 @@ public final class Registry: Sendable {
     }
     // the index names its own default; the constant is for a cache with none
     let defaultRef = index.default ?? ModelIndex.defaultBigModelRef
-    return CatalogEvent(fetchedAt: fetchedAt, url: ModelIndex.url, defaultRef: defaultRef, error: error, models: models)
+    return CatalogEvent(
+      fetchedAt: fetchedAt, url: ModelIndex.url, defaultRef: defaultRef, error: error, models: models, small: Registry.smallModels())
+  }
+
+  /// The extra models the index does not list, for a catalog.
+  private static func smallModels() -> [CatalogSmallModel] {
+    ExtraModel.all.map { CatalogSmallModel(name: $0.name, sha256: $0.sha256, bytes: $0.size) }
   }
 
   // MARK: - lookups
@@ -198,7 +205,7 @@ public final class Registry: Sendable {
   /// The size the model index gives an ONNX, nil for one it does not know.
   /// Disk only.
   public func size(for sha256: String) -> Int64? {
-    modelIndex()?.size(oid: sha256)
+    modelIndex()?.size(oid: sha256) ?? ExtraModel.find(sha256: sha256)?.size
   }
 
   /// A human name and a ref for a model identity; either may be nil.
@@ -213,7 +220,8 @@ public final class Registry: Sendable {
     let index = modelIndex()
     let locals = localModels()
     return { sha256 in
-      let name = index?.listed(oid: sha256)?.name ?? locals.first { $0.sha256 == sha256 }?.name
+      let name =
+        index?.listed(oid: sha256)?.name ?? locals.first { $0.sha256 == sha256 }?.name ?? ExtraModel.find(sha256: sha256)?.name
       return (name, index?.ref(oid: sha256))
     }
   }
@@ -270,6 +278,7 @@ public final class Registry: Sendable {
       return try await resolve(ref: refOrSHA256)
     }
     if CacheLayout.isSHA256(refOrSHA256) {
+      if let extra = ExtraModel.find(sha256: refOrSHA256) { return Pointer(oid: extra.sha256, size: extra.size) }
       let size = try await lookup(
         { $0.size(oid: refOrSHA256) }, missing: "size for \(refOrSHA256.prefix(16)) unknown: it is not in the model index")
       return Pointer(oid: refOrSHA256, size: size)
@@ -429,7 +438,10 @@ public final class Registry: Sendable {
       guard let status = Files.status(url) else { continue }
       let sha256 = known[stem] ?? stem
       let (modelName, ref) = sha256.utf8.count == 64 ? name(sha256) : (nil, nil)
-      models.append(InventoryModel(sha256: sha256, bytes: status.size, path: url.path(percentEncoded: false), name: modelName, ref: ref))
+      models.append(
+        InventoryModel(
+          sha256: sha256, bytes: status.size, path: url.path(percentEncoded: false), name: modelName, ref: ref,
+          kind: ExtraModel.find(sha256: sha256)?.kind))
       modelsBytes += status.size
     }
 
@@ -506,6 +518,9 @@ public final class Registry: Sendable {
     var out: [String: String] = [:]
     for oid in modelIndex()?.sizes.keys.sorted() ?? [] {
       out[String(oid.prefix(16))] = oid
+    }
+    for extra in ExtraModel.all {
+      out[String(extra.sha256.prefix(16))] = extra.sha256
     }
     for local in localModels() where CacheLayout.isSHA256(local.sha256) {
       out[String(local.sha256.prefix(16))] = local.sha256

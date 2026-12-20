@@ -3,6 +3,7 @@ Unreleased
 ==========
 **Jetson**
 * **Mix two models.** The Models tab on the web page builds a model that steers like one and uses another's gas and brake, from two downloaded models. It is added to the list like an imported one and is never selected automatically. Also `jetlink models mix`. Needs `pip install onnx` on the Jetson.
+* **comma's small model can be downloaded and mixed.** The Models tab library and `jetlink models list` now include comma's own on-device model, marked as a small model. Download it, then pick it in either slot of Mix two models. It is never offered to drive, and `jetlink models fetch 350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82` works.
 
 Jetlink v0.11.2
 ===============
