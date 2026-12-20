@@ -41,7 +41,7 @@ public struct LocalModel: Sendable, Equatable {
 ///
 ///     index.json         the last model index that parsed, as served; its mtime is when it was fetched
 ///     local-models.json  [{"sha256", "bytes", "name", "added_at"}] for models imported from disk
-///     small-models.json  the last small-model list that parsed (`SmallModels`), as served
+///     small-models.json  the small models read from openpilot's history, and the commits already read (`SmallModels`)
 ///
 /// Each is written atomically, and every read-modify-write holds a lock,
 /// because the control layer, a download and an index refresh can all be
@@ -127,8 +127,8 @@ public final class Registry: Sendable {
         error = failure.message
       }
     }
-    // the small models ride along: the same hour, and never a reason to fail
-    await refreshSmallModels(force: refresh, maxAge: maxAge)
+    // only a user's refresh reads the small models; this one is rate limited by the kept file
+    if refresh { _ = await refreshSmallModels() }
     guard let current else { return Registry.emptyCatalog(error: error) }
     return payload(current.index, fetchedAt: current.fetchedAt, error: error)
   }
@@ -141,23 +141,104 @@ public final class Registry: Sendable {
     Files.readJSON(layout.smallModelsURL).flatMap { SmallModels.parse($0) } ?? ExtraModel.all
   }
 
-  /// The small model list again when none is kept, the kept one is older than
-  /// `maxAge`, or `force` says so. A download that fails, is not JSON or lists
-  /// nothing usable is left alone, and the kept list stays.
-  private func refreshSmallModels(force: Bool, maxAge: TimeInterval) async {
-    let onDisk = Files.status(layout.smallModelsURL)
-    let age = Date().timeIntervalSince1970 - (onDisk?.modified ?? 0)
-    if !force && onDisk?.isFile == true && age <= maxAge { return }
-    do {
-      let body = try await http.get(SmallModels.url, timeout: SmallModels.timeout)
-      guard let data = try? JSON.parse(body), SmallModels.parse(data) != nil else {
-        Registry.log.info("the small model list at \(SmallModels.url, privacy: .public) cannot be used")
-        return
-      }
-      try body.write(to: layout.smallModelsURL, options: .atomic)
-    } catch {
-      Registry.log.info("small model list not refreshed: \(String(describing: error), privacy: .public)")
+  /// The small models again, from the history of `driving_supercombo.onnx` in
+  /// openpilot: the commit lists of the two paths, then the pointer of each commit
+  /// not in the kept file's memo. Only a user's refresh calls this
+  /// (`catalog(refresh: true)`), and the kept file limits it, for GitHub allows
+  /// 60 requests an hour per address: no walk within `SmallModels.minimumGap`
+  /// seconds of the last (`lastAttempt`, written even when it failed), at most
+  /// `SmallModels.requestLimit` requests in one, and after a 403 or 429 none for
+  /// `SmallModels.backoff` seconds (`backoffUntil`). A walk that fails or is
+  /// partial never replaces a good list: only pointers it did read are kept.
+  /// Nil when it worked or was too soon, else why not.
+  @discardableResult
+  public func refreshSmallModels() async -> String? {
+    let now = Int64(Date().timeIntervalSince1970)
+    let previous = Files.readJSON(layout.smallModelsURL)
+    let before = SmallModels.entries(previous)
+    var memo = SmallModels.memo(previous)
+    let backoffUntil = SmallModels.seconds(previous, "backoffUntil")
+    if backoffUntil > now { return "GitHub is limiting requests from this address: not asked again for \((backoffUntil - now + 59) / 60) minutes" }
+    if now - SmallModels.seconds(previous, "lastAttempt") < SmallModels.minimumGap { return nil }
+    func keep(_ models: [[String: JSON]], backoff: Int64 = 0) {
+      try? Files.writeJSON(SmallModels.file(models: models, memo: memo, lastAttempt: now, backoffUntil: backoff), to: layout.smallModelsURL)
     }
+    keep(before)  // the attempt counts from now, whatever happens
+    var requests = 0
+    func limited(_ error: RegistryError) -> Bool {
+      error.message.contains("HTTP Error 403") || error.message.contains("HTTP Error 429")
+    }
+    var commits: [SmallModels.Commit] = []
+    for path in SmallModels.paths {
+      requests += 1
+      do {
+        let body = try await http.get(SmallModels.commitsURL(path: path), timeout: SmallModels.timeout, headers: SmallModels.headers)
+        guard let data = try? JSON.parse(body), let found = SmallModels.parseCommits(data) else {
+          Registry.log.info("the commit list for \(path, privacy: .public) cannot be used")
+          return "GitHub did not answer with a commit list"
+        }
+        for var commit in found {
+          commit.paths = [path]
+          if let at = commits.firstIndex(where: { $0.sha == commit.sha }) {
+            commits[at].paths.append(path)
+          } else {
+            commits.append(commit)
+          }
+        }
+      } catch {
+        Registry.log.info("small model list not refreshed: \(error.message, privacy: .public)")
+        if limited(error) { keep(before, backoff: now + SmallModels.backoff) }
+        return "could not read openpilot's history from GitHub: \(error.message)"
+      }
+    }
+    // newest first across both layouts; a stable sort keeps GitHub's order for equal dates
+    commits = commits.enumerated().sorted { ($0.element.date, $1.offset) > ($1.element.date, $0.offset) }.map(\.element)
+    var pointers: [String: (oid: String, size: Int64)] = [:]
+    var incomplete = false
+    var failure: String?
+    var backoff: Int64 = 0
+    walk: for commit in commits {
+      if let known = memo[commit.sha] {
+        if let pointer = SmallModels.pointer(memo: known) { pointers[commit.sha] = pointer }
+        continue
+      }
+      var pointer: (oid: String, size: Int64)?
+      var retry = false
+      for path in commit.paths where pointer == nil {
+        if requests == SmallModels.requestLimit {
+          incomplete = true
+          break walk
+        }
+        requests += 1
+        do {
+          let body = try await http.get(
+            SmallModels.pointerURL(commit: commit.sha, path: path), timeout: SmallModels.timeout, limit: 1024, headers: SmallModels.headers)
+          pointer = SmallModels.parsePointer(String(decoding: body, as: UTF8.self))
+        } catch {
+          if limited(error) {
+            failure = "GitHub is limiting requests from this address: \(error.message)"
+            backoff = now + SmallModels.backoff
+            incomplete = true
+            break walk
+          }
+          // a 404 is the commit not holding the file there: final. Anything else is tried again later.
+          if !error.message.contains("HTTP Error 404") { retry = true }
+        }
+      }
+      if retry && pointer == nil {
+        incomplete = true
+      } else {
+        memo[commit.sha] = SmallModels.memo(pointer)
+        if let pointer { pointers[commit.sha] = pointer }
+      }
+    }
+    memo = memo.filter { key, _ in commits.contains { $0.sha == key } }
+    let models = SmallModels.models(commits: commits, pointers: pointers)
+    // a partial read must not drop what an earlier one listed
+    let replace = !models.isEmpty && !(incomplete && before.count > models.count)
+    keep(replace ? models : before, backoff: backoff)
+    if let failure { return failure }
+    return models.isEmpty ? "the openpilot history lists no small model" : nil
   }
 
   /// The index as served, kept only once it parses: `fetch_index` then the

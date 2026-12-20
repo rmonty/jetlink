@@ -68,7 +68,7 @@
     struct List: ModelsCommand {
       static let configuration = CommandConfiguration(abstract: "The big models the model index lists, then the small models for mixing.")
 
-      @Flag(help: "Refetch the model index and the small-model list.")
+      @Flag(help: "Refetch the model index, and read the small models again from openpilot's history on GitHub (at most once every 10 minutes).")
       var refresh = false
       @Flag(help: "The list as JSON: the catalog event.")
       var json = false
@@ -91,7 +91,7 @@
             "\(right("\(model.index)", 3))  \(left(String(model.name.prefix(44)), 44)) \(left(String(model.ref.prefix(10)), 10)) "
               + "\(left(String(model.buildTime.prefix(10)), 10)) \(right(size, 7))  \(state[model.sha256 ?? ""] ?? "-")")
         }
-        // Small models, from comma's Hugging Face listing: mixed with a big one, never driven.
+        // Small models, from openpilot's history on GitHub (kept; read again only with --refresh): mixed with a big one, never driven.
         for extra in registry.smallModels() {
           console.out(
             "\(right("-", 3))  \(left(String(extra.name.prefix(44)), 44)) \(left(String(extra.sha256.prefix(10)), 10)) "

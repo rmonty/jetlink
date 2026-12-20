@@ -417,7 +417,7 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
       </section>
       <div class="sec wide">
         <h3>Small models (for mixing)</h3>
-        <p>comma's own on-device models. They cannot drive here: download one, then mix it with a large model below.</p>
+        <p>comma's own on-device models, from the history of driving_supercombo.onnx in commaai/openpilot. They cannot drive here: download one, then mix it with a large model below.</p>
       </div>
       <section class="card wide" id="small-card">
         <div id="small"></div>
@@ -1068,8 +1068,9 @@ $('library').addEventListener('click', e => {
   if (folder && folder.dataset.folder) S.folders[folder.dataset.folder] = !folder.open;
 });
 
-// The small models come from the server's list (GET api/small, read from comma's Hugging Face
-// listing); this one is what the page shows if the server gives none.
+// The small models come from the server's list (GET api/small: the kept copy of the history of
+// driving_supercombo.onnx in commaai/openpilot, read from GitHub only when Check again is
+// clicked); this one is what the page shows if the server gives none.
 const SMALL_FALLBACK = [{ name: 'comma small model (on-device)', sha256: '350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82', bytes: 69671018 }];
 function smallList() {
   const list = (S.small || SMALL_FALLBACK).slice();

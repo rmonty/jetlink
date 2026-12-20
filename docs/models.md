@@ -109,13 +109,24 @@ of the model in use). **Small models (for mixing)** are comma's on-device
 models. They cannot be prepared or driven here; they exist to be mixed with a
 large model.
 
-The small models come from comma's own listing of its driving model exports on
-Hugging Face (`commaai/openpilot_driving_models`), where every file has its hash
-and size. Comma's large models there are 700 MB or more, so an ONNX under
-200 MB is a small model, and a new one needs no release. The server fetches the
-listing at most once an hour, with the model index and by `jetlink models list
---refresh`, keeps the last copy that parsed in its cache, and works offline from
-that copy. With neither it lists the one model built in, comma's small model.
+The small models are the history of `driving_supercombo.onnx` in
+`commaai/openpilot` on GitHub: an LFS file whose every commit names a model by
+its SHA-256 and size, and whose commit subject ("Scarab Model (model rename)")
+names it, without the pull request number. An export of 200 MB or more is a
+large model and is not listed. The newest 20 are listed, and a new one needs no
+release.
+
+The small list is read from GitHub only when you click **Check again** on the Models tab, or run
+`jetlink models list --refresh`, at most once every 10 minutes. Connecting, the
+timer and opening the tab never ask GitHub. Each walk is two commit lists and
+the pointer of each commit not read before, at most 25 requests (the rest
+follow on the next walk). GitHub allows 60 requests an hour per address, so if
+it answers 403 or 429 the server stops at once and leaves it alone for an
+hour, also after a restart. The list kept in the cache
+(`registry/small-models.json`, with what was read of each commit and when it
+was last tried) is replaced only by a walk that read the commit lists, so a
+failed or partial one changes nothing; offline works from that copy. With none
+kept the server lists the one model built in, comma's small model.
 
 ## Mix two models
 

@@ -311,67 +311,249 @@ struct IndexLookupTests {
   }
 }
 
-/// The small-model list: parsed entry by entry, kept as served, and the
-/// built-in model when there is none.
+/// The small-model list: read from the history of driving_supercombo.onnx in
+/// openpilot, kept with a memo of the commits read, and the built-in model
+/// when there is none.
 struct SmallModelListTests {
-  private static let hash = String(repeating: "ab", count: 32)
-  private static let other = String(repeating: "cd", count: 32)
+  private static let new = String(repeating: "a", count: 40)
+  private static let removed = String(repeating: "b", count: 40)
+  private static let old = String(repeating: "c", count: 40)
+  private static let older = String(repeating: "d", count: 40)
+  private static let newHash = String(repeating: "ab", count: 32)
+  private static let oldHash = String(repeating: "cd", count: 32)
+  private static let bigHash = String(repeating: "ef", count: 32)
+  private static let current = SmallModels.paths[0]
+  private static let legacy = SmallModels.paths[1]
 
-  private static func listing(_ files: String) -> Data {
-    Data("[\(files)]".utf8)
+  private static func commits(_ entries: [(String, String)]) -> MockNet.Reply {
+    let list = entries.map { sha, subject in
+      #"{"sha":"\#(sha)","commit":{"message":"\#(subject)\n\nbody","author":{"date":"2026-12-0\#(sha.prefix(1) == "a" ? 9 : 1)T00:00:00Z"}}}"#
+    }
+    return .body(Data("[\(list.joined(separator: ","))]".utf8))
   }
 
-  private static func file(_ path: String, _ sha256: String, _ size: Int) -> String {
-    #"{"type":"file","path":"\#(path)","size":\#(size),"lfs":{"oid":"\#(sha256)","size":\#(size)}}"#
+  private static func pointer(_ oid: String, _ size: Int) -> MockNet.Reply {
+    .body(Data("version https://git-lfs.github.com/spec/v1\noid sha256:\(oid)\nsize \(size)\n".utf8))
   }
 
-  @Test func onlySmallOnnxFilesAreListed() throws {
-    let data = SmallModelListTests.listing(
-      [
-        SmallModelListTests.file("26ada517-aaaa/16384/big_driving_supercombo.onnx", SmallModelListTests.hash, 7),
-        SmallModelListTests.file("1365126a-bbbb/12864/big_driving_supercombo.onnx", SmallModelListTests.other, 766_000_000),
-        SmallModelListTests.file("notes.txt", SmallModelListTests.other, 7),
-        SmallModelListTests.file("x/short.onnx", "abc", 7),
-        #"{"type":"directory","path":"26ada517-aaaa"}"#,
-      ].joined(separator: ","))
-    let models = try #require(SmallModels.parse(try JSON.parse(data)))
-    #expect(models.map(\.name) == ["comma small model (26ada517)"])
-    #expect(models.first?.sha256 == SmallModelListTests.hash && models.first?.size == 7)
+  private static func routes(_ extra: [String: MockNet.Reply] = [:]) -> [String: MockNet.Reply] {
+    var routes = RegistryFixture.indexRoutes()
+    routes[SmallModels.commitsURL(path: current)] = commits([
+      (new, "Scarab Model (model rename) (#39636)"), (removed, "Remove the model (#1)"), (old, "Cheddar Model (#39255)"),
+    ])
+    routes[SmallModels.commitsURL(path: legacy)] = commits([(older, "Old Model (#7)"), (old, "Cheddar Model (#39255)")])
+    routes[SmallModels.pointerURL(commit: new, path: current)] = pointer(newHash, 66_000_000)
+    routes[SmallModels.pointerURL(commit: removed, path: current)] = .status(404)
+    routes[SmallModels.pointerURL(commit: old, path: current)] = pointer(oldHash, 58_000_000)
+    routes[SmallModels.pointerURL(commit: older, path: legacy)] = pointer(bigHash, 766_000_000)
+    routes.merge(extra) { _, new in new }
+    return routes
   }
 
-  @Test func theKnownSmallModelKeepsItsName() throws {
-    let known = ExtraModel.all[0]
-    let data = SmallModelListTests.listing(SmallModelListTests.file("26ada517/16384/a.onnx", known.sha256, Int(known.size)))
-    #expect(try #require(SmallModels.parse(try JSON.parse(data))).map(\.name) == [known.name])
+  private static func pointerFetches(_ net: MockNet) -> Int {
+    net.urls.filter { $0.hasPrefix("https://raw.githubusercontent.com/commaai/") }.count
   }
 
-  @Test func aListingThatCannotBeUsedIsRefused() throws {
-    #expect(SmallModels.parse(try JSON.parse(Data("[]".utf8))) == nil)
-    #expect(SmallModels.parse(try JSON.parse(Data(#"{"error":"nope"}"#.utf8))) == nil)
-    let big = SmallModelListTests.file("a/b/c.onnx", SmallModelListTests.hash, 766_000_000)
-    #expect(SmallModels.parse(try JSON.parse(SmallModelListTests.listing(big))) == nil)
+  private static func github(_ net: MockNet) -> [String] {
+    net.urls.filter { $0.hasPrefix("https://api.github.com/") || $0.hasPrefix("https://raw.githubusercontent.com/commaai/") }
   }
 
-  @Test func theListingIsFetchedKeptAndUsedOffline() async throws {
+  /// Makes a kept file's last walk and back-off old, as time passing would.
+  private static func age(_ layout: CacheLayout) throws {
+    var file = try #require(Files.readJSON(layout.smallModelsURL).flatMap(\.object))
+    file["lastAttempt"] = .int(0)
+    if case .int(let until)? = file["backoffUntil"], until > 0 { file["backoffUntil"] = .int(1) }
+    try Files.writeJSON(.object(file), to: layout.smallModelsURL)
+  }
+
+  @Test func theHistoryIsListedNewestFirstWithCleanNames() async throws {
     let tmp = try TemporaryDirectory()
-    let served = SmallModelListTests.listing(SmallModelListTests.file("26ada517/16384/a.onnx", SmallModelListTests.hash, 7))
-    let net = MockNet(RegistryFixture.indexRoutes([SmallModels.url: .body(served)]))
+    let net = MockNet(SmallModelListTests.routes())
     let registry = Registry(layout: tmp.layout, session: net.session)
-    #expect(registry.smallModels() == ExtraModel.all, "the built-in model until a listing is kept")
+    #expect(registry.smallModels() == ExtraModel.all, "the built-in model until a history is kept")
 
+    #expect(await registry.refreshSmallModels() == nil)
+    let models = registry.smallModels()
+    #expect(models.map(\.name) == ["Scarab Model (model rename)", "Cheddar Model"], "no pull request numbers; the 766 MB export is not small")
+    #expect(models.map(\.sha256) == [SmallModelListTests.newHash, SmallModelListTests.oldHash])
+    #expect(models.map(\.size) == [66_000_000, 58_000_000])
+    #expect(registry.size(for: SmallModelListTests.oldHash) == 58_000_000)
+    let kept = try #require(Files.readJSON(tmp.layout.smallModelsURL))
+    #expect(kept["schema"] == 1 && kept["models"]?.array?.first?["commit"]?.string == SmallModelListTests.new)
+    #expect(kept["commits"]?[SmallModelListTests.removed]?.string == "", "a commit without the file is remembered as such")
+    #expect(SmallModels.seconds(kept, "lastAttempt") > 0)
+    #expect(net.calls.first { $0.url.hasPrefix("https://api.github.com/") }?.headers["Accept"] == "application/vnd.github+json")
+  }
+
+  @Test func onlyAUsersRefreshReadsTheHistory() async throws {
+    let tmp = try TemporaryDirectory()
+    let net = MockNet(SmallModelListTests.routes())
+    let registry = Registry(layout: tmp.layout, session: net.session)
     _ = await registry.catalog()
-    #expect(registry.smallModels().map(\.name) == ["comma small model (26ada517)"])
-    #expect(try Data(contentsOf: tmp.layout.smallModelsURL) == served)
-    #expect(registry.size(for: SmallModelListTests.hash) == 7)
-    _ = await registry.catalog()
-    #expect(net.count(SmallModels.url) == 1, "a fresh listing must not go to the network")
+    _ = await registry.catalog(maxAge: 0)
+    #expect(SmallModelListTests.github(net).isEmpty, "connecting, the timer and opening the tab never ask GitHub")
+    #expect(registry.smallModels() == ExtraModel.all)
+
+    _ = await registry.catalog(refresh: true)  // Check again
+    #expect(registry.smallModels().count == 2)
+    let walked = SmallModelListTests.github(net).count
+    #expect(walked > 0)
+    _ = await registry.catalog(refresh: true)
+    #expect(SmallModelListTests.github(net).count == walked, "a second click inside the gap does nothing to GitHub")
+  }
+
+  @Test func walksAreAtLeastTenMinutesApartAndReadEachCommitOnce() async throws {
+    let tmp = try TemporaryDirectory()
+    let net = MockNet(SmallModelListTests.routes())
+    let registry = Registry(layout: tmp.layout, session: net.session)
+    #expect(await registry.refreshSmallModels() == nil)
+    let first = SmallModelListTests.github(net).count
+    #expect(first == 6, "two lists, then new, removed, old, older once each")
+
+    #expect(await registry.refreshSmallModels() == nil, "too soon is not an error")
+    #expect(SmallModelListTests.github(net).count == first)
+
+    try SmallModelListTests.age(tmp.layout)
+    #expect(await registry.refreshSmallModels() == nil)
+    #expect(SmallModelListTests.github(net).count == first + 2, "only the two commit lists: every pointer is remembered")
+    #expect(registry.smallModels().count == 2)
+  }
+
+  @Test func aFailedWalkAlsoStartsTheGap() async throws {
+    let tmp = try TemporaryDirectory()
+    let net = MockNet(SmallModelListTests.routes([SmallModels.commitsURL(path: SmallModels.paths[0]): .failure]))
+    let registry = Registry(layout: tmp.layout, session: net.session)
+    #expect(await registry.refreshSmallModels() != nil)
+    let first = SmallModelListTests.github(net).count
+    #expect(await registry.refreshSmallModels() == nil)
+    #expect(SmallModelListTests.github(net).count == first)
+    #expect(registry.smallModels() == ExtraModel.all)
+  }
+
+  @Test func aRateLimitBacksOffForAnHour() async throws {
+    for status in [403, 429] {
+      let tmp = try TemporaryDirectory()
+      let net = MockNet(SmallModelListTests.routes([SmallModels.commitsURL(path: SmallModels.paths[1]): .status(status)]))
+      let registry = Registry(layout: tmp.layout, session: net.session)
+      let why = await registry.refreshSmallModels()
+      #expect(why?.contains("\(status)") == true)
+      let kept = try #require(Files.readJSON(tmp.layout.smallModelsURL))
+      let until = SmallModels.seconds(kept, "backoffUntil")
+      let now = Int64(Date().timeIntervalSince1970)
+      #expect(until > now + 3500 && until <= now + 3600, "\(status)")
+      #expect(registry.smallModels() == ExtraModel.all)
+
+      // the ten minutes pass, the hour has not: still not asked, also by a new process
+      var file = try #require(kept.object)
+      file["lastAttempt"] = .int(0)
+      try Files.writeJSON(.object(file), to: tmp.layout.smallModelsURL)
+      let count = SmallModelListTests.github(net).count
+      #expect(await Registry(layout: tmp.layout, session: net.session).refreshSmallModels() != nil)
+      #expect(SmallModelListTests.github(net).count == count, "backed off")
+
+      try SmallModelListTests.age(tmp.layout)
+      net[SmallModels.commitsURL(path: SmallModels.paths[1])] = SmallModelListTests.routes()[SmallModels.commitsURL(path: SmallModels.paths[1])]
+      #expect(await registry.refreshSmallModels() == nil)
+      #expect(registry.smallModels().count == 2, "asked again once the hour is over")
+    }
+  }
+
+  @Test func aRateLimitOnAPointerStopsTheWalk() async throws {
+    let tmp = try TemporaryDirectory()
+    let net = MockNet(SmallModelListTests.routes([SmallModels.pointerURL(commit: SmallModelListTests.new, path: SmallModels.paths[0]): .status(429)]))
+    let registry = Registry(layout: tmp.layout, session: net.session)
+    #expect(await registry.refreshSmallModels() != nil)
+    #expect(SmallModelListTests.github(net).count == 3, "two lists and the one pointer that was refused")
+    #expect(SmallModels.seconds(Files.readJSON(tmp.layout.smallModelsURL), "backoffUntil") > Int64(Date().timeIntervalSince1970))
+  }
+
+  @Test func aWalkIsAtMostTwentyFiveRequests() async throws {
+    func sha(_ i: Int) -> String { String(format: "%040x", i + 1) }
+    var routes = RegistryFixture.indexRoutes()
+    let all = (0..<40).map { (sha($0), "Model \($0) (#\($0))") }
+    routes[SmallModels.commitsURL(path: SmallModels.paths[0])] = SmallModelListTests.commits(all)
+    routes[SmallModels.commitsURL(path: SmallModels.paths[1])] = SmallModelListTests.commits([])
+    for i in 0..<40 {
+      routes[SmallModels.pointerURL(commit: sha(i), path: SmallModels.paths[0])] = SmallModelListTests.pointer(String(format: "%064x", i + 1), 50_000_000)
+    }
+    let tmp = try TemporaryDirectory()
+    let net = MockNet(routes)
+    let registry = Registry(layout: tmp.layout, session: net.session)
+    #expect(await registry.refreshSmallModels() == nil)
+    #expect(SmallModelListTests.github(net).count == 25, "two lists and 23 pointers")
+    #expect(registry.smallModels().count == 20, "no more than twenty are listed")
+
+    try SmallModelListTests.age(tmp.layout)
+    #expect(await registry.refreshSmallModels() == nil)
+    #expect(SmallModelListTests.github(net).count == 25 + 2 + 17, "the next walk reads only the commits left")
+  }
+
+  @Test func offlineAndJunkKeepTheLastList() async throws {
+    let tmp = try TemporaryDirectory()
+    _ = await Registry(layout: tmp.layout, session: MockNet(SmallModelListTests.routes()).session).refreshSmallModels()
+    let models = try #require(Files.readJSON(tmp.layout.smallModelsURL)?["models"])
 
     let offline = Registry(layout: tmp.layout, session: MockNet().session)
-    _ = await offline.catalog(refresh: true)
-    #expect(offline.smallModels().count == 1, "offline keeps the last listing")
+    try SmallModelListTests.age(tmp.layout)
+    #expect(await offline.refreshSmallModels() != nil, "it says why")
+    #expect(offline.smallModels().count == 2, "offline keeps the last list")
 
-    let broken = Registry(layout: tmp.layout, session: MockNet([SmallModels.url: .body(Data("<html>".utf8))]).session)
-    _ = await broken.catalog(refresh: true)
-    #expect(try Data(contentsOf: tmp.layout.smallModelsURL) == served, "a download that is not a listing is ignored")
+    for reply: MockNet.Reply in [.body(Data("<html>".utf8)), .body(Data(#"{"message":"rate limit"}"#.utf8))] {
+      try SmallModelListTests.age(tmp.layout)
+      let net = MockNet(SmallModelListTests.routes([SmallModels.commitsURL(path: SmallModels.paths[0]): reply]))
+      #expect(await Registry(layout: tmp.layout, session: net.session).refreshSmallModels() != nil)
+      #expect(Files.readJSON(tmp.layout.smallModelsURL)?["models"] == models, "a response that is not a commit list is ignored")
+    }
+  }
+
+  @Test func aPartialReadDoesNotDropWhatWasListed() async throws {
+    let tmp = try TemporaryDirectory()
+    _ = await Registry(layout: tmp.layout, session: MockNet(SmallModelListTests.routes()).session).refreshSmallModels()
+    // the newest pointer fails this time; its commit was never remembered
+    var file = try #require(Files.readJSON(tmp.layout.smallModelsURL)?.object)
+    var memo = try #require(file["commits"]?.object)
+    memo[SmallModelListTests.new] = nil
+    file["commits"] = .object(memo)
+    file["models"] = .array(Array((file["models"]?.array ?? []).dropFirst()))
+    try Files.writeJSON(.object(file), to: tmp.layout.smallModelsURL)
+    try SmallModelListTests.age(tmp.layout)
+    let net = MockNet(SmallModelListTests.routes([SmallModels.pointerURL(commit: SmallModelListTests.new, path: SmallModels.paths[0]): .failure]))
+    let registry = Registry(layout: tmp.layout, session: net.session)
+    #expect(registry.smallModels().count == 1)
+    _ = await registry.refreshSmallModels()
+    #expect(registry.smallModels().map(\.name) == ["Cheddar Model"], "the partial read has one model too, so the kept list stands")
+  }
+
+  @Test func namesLoseOnlyATrailingPullRequestNumber() {
+    #expect(SmallModels.cleanName("Scarab Model (model rename) (#39636)") == "Scarab Model (model rename)")
+    #expect(SmallModels.cleanName("  Cheddar Model (#39255) ") == "Cheddar Model")
+    #expect(SmallModels.cleanName("Smoked Cheddar Model (#39443)") == "Smoked Cheddar Model")
+    #expect(SmallModels.cleanName("Model (model rename)") == "Model (model rename)")
+    #expect(SmallModels.cleanName("Model (#abc)") == "Model (#abc)")
+    #expect(SmallModels.cleanName("Model (#)") == "Model (#)")
+  }
+
+  @Test func aKeptFileIsParsedEntryByEntry() throws {
+    func parse(_ text: String) throws -> [ExtraModel]? { SmallModels.parse(try JSON.parse(Data(text.utf8))) }
+    let good = #"{"name":"A","sha256":"\#(SmallModelListTests.newHash)","size":7}"#
+    let models = try #require(
+      try parse(
+        #"""
+        {"schema":1,"models":[\#(good),\#(good),
+        {"name":"B","sha256":"\#(SmallModelListTests.oldHash)","size":766000000},
+        {"name":"","sha256":"\#(SmallModelListTests.oldHash)","size":7},
+        {"name":"C","sha256":"abc","size":7}, 5]}
+        """#))
+    #expect(models.map(\.name) == ["A"], "duplicates, big models and malformed entries are dropped")
+    #expect(try parse(#"{"schema":2,"models":[\#(good)]}"#) == nil)
+    #expect(try parse(#"{"models":[\#(good)]}"#) == nil)
+    #expect(try parse(#"{"schema":1,"models":[]}"#) == nil)
+    #expect(try parse("[]") == nil)
+  }
+
+  @Test func theBuiltInModelIsTheCheddarExport() {
+    #expect(ExtraModel.all.map(\.sha256) == ["350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82"])
+    #expect(SmallModels.parsePointer("version x\noid sha256:\(SmallModelListTests.newHash)\nsize 5\n")?.size == 5)
+    #expect(SmallModels.parsePointer("<html>") == nil)
   }
 }
