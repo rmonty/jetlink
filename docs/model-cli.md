@@ -52,14 +52,15 @@ jetlink models prepare   REF_OR_SHA256 [--backend auto|trt|ort] [--device D]
   `--tensorrt-libs` itself; `jetlink-server models prepare` on a PC needs it
   ([the server command](installation-reference.md#the-server-command)).
 - `REF_OR_SHA256` is a ref, or the SHA-256 of a model the model index knows,
-  or of comma's small on-device model (`350a47ea…1d82`), which Jetlink knows
-  without the index.
+  or of a small model on the small-model list (`small-models.json`, see
+  [models](models.md#large-and-small-models)), such as comma's on-device model
+  (`350a47ea…1d82`), which is built in.
 - Output a script reads goes to standard output; progress and warnings go to
   standard error.
 
 | Command | Does |
 | --- | --- |
-| `list` | The models the index lists, in its order, with each model's size and state (`downloaded`, `prepared`). Uses the kept index if under an hour old; `--refresh` fetches it again. The table shortens refs; `--json` prints the [control protocol](control-protocol.md)'s `catalog` event fields, each model's `folder` included. After the indexed models it lists comma's small model, marked `small`; `--json` carries it in `small`. A small model can be mixed but not prepared or driven. |
+| `list` | The models the index lists, in its order, with each model's size and state (`downloaded`, `prepared`). Uses the kept index if under an hour old; `--refresh` fetches it again. The table shortens refs; `--json` prints the [control protocol](control-protocol.md)'s `catalog` event fields, each model's `folder` included. `--refresh` also fetches the small-model list. After the indexed models it lists the small models, marked `small` (kept list, else the built-in one); `--json` prints the catalog event only. A small model can be mixed but not prepared or driven. |
 | `resolve` | Prints the SHA-256 and size in bytes the index gives a ref, listed or not. A lookup in the kept index, so it needs no network. |
 | `fetch` | Downloads the ONNX to a `.part` file, checks size and hash, renames it into place, and prints its path. An interrupted download starts over. |
 | `import` | Hashes and copies an ONNX file you already have into `<cache>/models/`, records its name, and prints the SHA-256 and path. |

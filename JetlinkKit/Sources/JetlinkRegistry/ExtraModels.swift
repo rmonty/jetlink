@@ -11,6 +11,7 @@ public struct ExtraModel: Sendable, Equatable {
 
   /// comma's small on-device model, from commaai/openpilot_driving_models
   /// (26ada517-d522-4c97-b358-c91c34bf40b1/16384/big_driving_supercombo.onnx).
+  /// What a server lists when it has neither fetched `SmallModels.url` nor kept a copy.
   public static let all: [ExtraModel] = [
     ExtraModel(
       name: "comma small model (on-device)",
@@ -20,5 +21,43 @@ public struct ExtraModel: Sendable, Equatable {
 
   public static func find(sha256: String) -> ExtraModel? {
     all.first { $0.sha256 == sha256 }
+  }
+}
+
+/// The small models a server can fetch and mix: a list kept in the jetlink
+/// repo (the `small-models` branch), so one is added without a new release.
+///
+///     {"schema": 1, "models": [{"name", "sha256", "size", "source", "note"}]}
+///
+/// Only `name`, `sha256` and `size` are read; `source` and `note` are for
+/// people. The server keeps the last list that parsed in
+/// `<cache>/registry/small-models.json` and falls back to `ExtraModel.all`.
+public enum SmallModels {
+  public static let url = "https://raw.githubusercontent.com/rmonty/jetlink/small-models/small-models.json"
+  /// The list's own version: another one describes fields we would misread.
+  public static let schema = 1
+  public static let timeout: TimeInterval = 10
+  /// More entries than this are dropped, so a bad list cannot flood the page.
+  public static let limit = 50
+
+  /// The listed models, in order, or nil for a list that cannot be used: not a
+  /// JSON object, another schema, or no valid entry. An entry that is
+  /// malformed (name, 64 hex sha256, size above zero) costs that entry only.
+  static func parse(_ data: JSON) -> [ExtraModel]? {
+    guard let object = data.object, case .int(let version)? = object["schema"], version == Int64(schema) else {
+      return nil
+    }
+    var models: [ExtraModel] = []
+    var seen = Set<String>()
+    for entry in object["models"]?.array ?? [] {
+      guard let name = entry["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+        let sha256 = entry["sha256"]?.string, CacheLayout.isSHA256(sha256), !seen.contains(sha256),
+        case .int(let size)? = entry["size"], size > 0
+      else { continue }
+      seen.insert(sha256)
+      models.append(ExtraModel(name: name, sha256: sha256, size: size, kind: "small"))
+      if models.count == limit { break }
+    }
+    return models.isEmpty ? nil : models
   }
 }

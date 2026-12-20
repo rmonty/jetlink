@@ -104,6 +104,21 @@ h2 small { min-width: 0; font-size: 13px; font-weight: 400; color: var(--dim); o
 .note { color: var(--dim); font-size: 14px; margin: 10px 0 0; }
 .note.first { margin-top: 0; }
 .empty { color: var(--dim); font-size: 14px; padding: 4px 0; }
+/* A heading between groups of cards, and a folder of the library that opens and closes. */
+.sec { padding: 8px 2px 0; min-width: 0; }
+.sec h3 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+.sec p { margin: 2px 0 0; color: var(--dim); font-size: 14px; }
+.folder { border-top: 1px solid var(--line); }
+.folder:first-of-type { border-top: 0; }
+#tab-models .card { align-self: start; }
+.folder > summary { color: var(--text); display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 0; cursor: pointer; list-style: none; }
+.folder > summary::-webkit-details-marker { display: none; }
+.folder > summary .k { flex: 1; }
+.folder > summary .chev { transition: transform .15s; }
+.folder[open] > summary .chev { transform: rotate(90deg); }
+.folder > .items { border-top: 1px solid var(--line); padding-left: 12px; }
+.folder > .items .row:first-of-type { padding-top: 11px; }
+.folder .count { color: var(--dim); font-size: 13px; font-weight: 400; margin-left: 6px; }
 .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 99px; font-size: 13px; font-weight: 600; white-space: nowrap;
   --tone: var(--dim); color: var(--tone); background: color-mix(in srgb, var(--tone) 15%, transparent); }
 .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--tone); }
@@ -387,14 +402,25 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
 
     <!-- Models -->
     <section class="tab" id="tab-models" aria-label="Models" hidden>
+      <div class="sec wide">
+        <h3>Large models</h3>
+        <p>The models that drive. Pick one here and the comma uses it the next time it connects.</p>
+      </div>
       <section class="card">
         <h2>On this computer <small id="models-disk"></small></h2>
         <div class="bar" id="disk-bar" hidden><i></i></div>
         <div id="models" style="margin-top:6px"><div class="empty">Loading</div></div>
       </section>
       <section class="card">
-        <h2>Model library <small id="lib-at"></small></h2>
+        <h2>Library <small id="lib-at"></small></h2>
         <div id="library"></div>
+      </section>
+      <div class="sec wide">
+        <h3>Small models (for mixing)</h3>
+        <p>comma's own on-device models. They cannot drive here: download one, then mix it with a large model below.</p>
+      </div>
+      <section class="card wide" id="small-card">
+        <div id="small"></div>
       </section>
       <section class="card mix" id="mix-card">
         <h2>Mix two models</h2>
@@ -406,7 +432,7 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
         <p class="note" id="mix-status" hidden></p>
         <p class="note">Mixed models are experimental. They are never selected automatically: pick one yourself, then prepare it.</p>
       </section>
-      <section class="card wide">
+      <section class="card">
         <h2>Speed test</h2>
         <div id="bench"></div>
       </section>
@@ -918,9 +944,10 @@ function drawModels() {
     i.style.width = (used * 100).toFixed(1) + '%';
     i.className = used > 0.95 ? 'bad' : used > 0.85 ? 'warn' : '';
   }
-  const shas = [...new Set([...inv.models.map(m => m.sha256), ...inv.artifacts.map(a => a.sha256)])];
+  const smalls = new Set(inv.models.filter(m => m.kind === 'small').map(m => m.sha256));
+  const shas = [...new Set([...inv.models.map(m => m.sha256), ...inv.artifacts.map(a => a.sha256)])].filter(sha => !smalls.has(sha));
   if (!shas.length) {
-    list.innerHTML = '<div class="empty">No models yet. Pick one from the library, or the comma\'s pick is downloaded when it connects.</div>';
+    list.innerHTML = '<div class="empty">No large models yet. Pick one from the library, or the comma\'s pick is downloaded when it connects.</div>';
     return;
   }
   const e = S.engine || {};
@@ -930,8 +957,7 @@ function drawModels() {
     const current = arts.find(a => a.current);
     const bytes = (model ? model.bytes : 0) + arts.reduce((n, a) => n + a.bytes, 0);
     const busy = e.sha256 === sha && preparing(e);
-    const isSmall = model && model.kind === 'small';
-    const [tag, tone] = isSmall ? ['Small model', ''] : inv.loaded === sha ? ['In use', 'good'] : busy ? ['Preparing', 'info'] : current ? ['Ready', ''] : [arts.length ? 'Other runtime' : 'Not prepared', ''];
+    const [tag, tone] = inv.loaded === sha ? ['In use', 'good'] : busy ? ['Preparing', 'info'] : current ? ['Ready', ''] : [arts.length ? 'Other runtime' : 'Not prepared', ''];
     const built = current && current.build_seconds ? ', built in ' + Math.round(current.build_seconds) + ' s' : '';
     return `<button type="button" class="row linkrow" data-model="${esc(sha)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(label(sha))}</b>` +
       `<span class="sub">${size(bytes)}${built}</span></span>` +
@@ -973,7 +999,7 @@ function drawMix() {
   if (line.hidden) return;
   const last = (t.lines || []).filter(x => x.trim()).slice(-1)[0] || '';
   line.textContent = t.state === 'running' ? 'Mixing, this takes a minute or two. ' + last
-    : t.state === 'done' ? 'Done: the mixed model is in the list above.'
+    : t.state === 'done' ? 'Done: the mixed model is under Large models, on this ' + machine() + '.'
     : 'Mixing failed. ' + last;
 }
 
@@ -988,6 +1014,37 @@ async function mixGo() {
   } catch (err) { toast(err.message); }
 }
 
+// The model the comma drives on or this computer is preparing: its folder is the one the library opens.
+const pickedSha = () => (S.inventory && S.inventory.loaded) || (S.engine && S.engine.sha256) || '';
+
+function libraryRow(m, have) {
+  const dl = m.sha256 && S.downloads[m.sha256];
+  let right;
+  if (dl && (dl.state === 'started' || dl.state === 'progress')) right = `<span class="badge t-info">${Math.round(dl.frac * 100)}%</span>`;
+  else if (m.sha256 && have.has(m.sha256)) right = '<span class="badge t-good">Downloaded</span>';
+  else right = `<span class="sub">${size(m.bytes)}</span>`;
+  const date = m.build_time ? new Date(m.build_time).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+  return `<button type="button" class="row linkrow" data-ref="${esc(m.ref)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(m.name)}</b><span class="sub">${esc(date)}</span></span><span class="v">${right}</span><span class="chev" aria-hidden="true">›</span></button>`;
+}
+
+// One folder per name the index gives, in its order, closed unless the user opened it or it holds the picked model.
+S.folders = {};
+function libraryFolders(models, have) {
+  const groups = new Map(), picked = pickedSha();
+  for (const m of models) {
+    const name = m.folder || 'Other Models';
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(m);
+  }
+  return [...groups].map(([name, list]) => {
+    const open = name in S.folders ? S.folders[name] : !!picked && list.some(m => m.sha256 === picked);
+    const got = list.filter(m => m.sha256 && have.has(m.sha256)).length;
+    return `<details class="folder" data-folder="${esc(name)}"${open ? ' open' : ''}><summary><span class="k"><b>${esc(name)}<span class="count">${list.length}</span></b></span>` +
+      (got ? `<span class="badge t-good">${got} downloaded</span>` : '') + '<span class="chev" aria-hidden="true">›</span></summary>' +
+      `<div class="items">${list.map(m => libraryRow(m, have)).join('')}</div></details>`;
+  }).join('');
+}
+
 function drawLibrary() {
   if (S.tab !== 'models') return;
   const box = $('library'), cat = S.catalog, why = controls() ? '' : blocked();
@@ -1000,26 +1057,45 @@ function drawLibrary() {
   }
   $('lib-at').textContent = cat.fetched_at ? 'Checked ' + clock(cat.fetched_at) : '';
   const have = new Set(S.inventory ? S.inventory.models.map(m => m.sha256) : []);
-  const rows = cat.models.map(m => {
-    const dl = m.sha256 && S.downloads[m.sha256];
-    let right;
-    if (dl && (dl.state === 'started' || dl.state === 'progress')) right = `<span class="badge t-info">${Math.round(dl.frac * 100)}%</span>`;
-    else if (m.sha256 && have.has(m.sha256)) right = '<span class="badge t-good">Downloaded</span>';
-    else right = `<span class="sub">${size(m.bytes)}</span>`;
-    const date = m.build_time ? new Date(m.build_time).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '';
-    return `<button type="button" class="row linkrow" data-ref="${esc(m.ref)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(m.name)}</b><span class="sub">${esc(date)}</span></span><span class="v">${right}</span><span class="chev" aria-hidden="true">›</span></button>`;
-  });
-  const small = SMALL_MODELS.map(m => {
+  box.innerHTML = (cat.error ? `<div class="why">The list could not be refreshed: ${esc(cat.error)}</div>` : '') +
+    (libraryFolders(cat.models, have) || '<div class="empty">The library is empty.</div>') +
+    `<div class="btns"><button type="button" class="btn small" id="lib-load"${why || S.libLoading ? ' disabled' : ''}>${S.libLoading ? 'Checking' : 'Check again'}</button></div>`;
+}
+
+// What a folder shows after a tap on it: the page keeps it, so a redraw does not close it again.
+$('library').addEventListener('click', e => {
+  const head = e.target.closest('summary'), folder = head && head.parentElement;
+  if (folder && folder.dataset.folder) S.folders[folder.dataset.folder] = !folder.open;
+});
+
+// The small models come from the server's list (GET api/small, kept from the small-models list in the
+// jetlink repo); this one is what the page shows if the server gives none.
+const SMALL_FALLBACK = [{ name: 'comma small model (on-device)', sha256: '350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82', bytes: 69671018 }];
+function smallList() {
+  const list = (S.small || SMALL_FALLBACK).slice();
+  for (const m of S.inventory ? S.inventory.models : []) {
+    if (m.kind === 'small' && !list.some(x => x.sha256 === m.sha256)) list.push({ name: label(m.sha256), sha256: m.sha256, bytes: m.bytes });
+  }
+  return list;
+}
+async function loadSmall() {
+  if (S.auth === 'required' && !S.signedIn) return;
+  try {
+    const r = await api('GET', 'api/small');
+    if (Array.isArray(r.models) && r.models.length) { S.small = r.models; mark('small', 'library'); }
+  } catch (_) { /* the list it has stays */ }
+}
+function drawSmall() {
+  if (S.tab !== 'models') return;
+  const have = new Set(S.inventory ? S.inventory.models.map(m => m.sha256) : []);
+  $('small').innerHTML = smallList().map(m => {
     const dl = S.downloads[m.sha256];
     let right;
     if (dl && (dl.state === 'started' || dl.state === 'progress')) right = `<span class="badge t-info">${Math.round(dl.frac * 100)}%</span>`;
     else if (have.has(m.sha256)) right = '<span class="badge t-good">Downloaded</span>';
     else right = `<span class="sub">${size(m.bytes)}</span>`;
     return `<button type="button" class="row linkrow" data-small="${esc(m.sha256)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(m.name)}</b><span class="sub">small model, for mixing</span></span><span class="v">${right}</span><span class="chev" aria-hidden="true">›</span></button>`;
-  });
-  box.innerHTML = (cat.error ? `<div class="why">The list could not be refreshed: ${esc(cat.error)}</div>` : '') +
-    (rows.concat(small).join('') || '<div class="empty">The library is empty.</div>') +
-    `<div class="btns"><button type="button" class="btn small" id="lib-load"${why || S.libLoading ? ' disabled' : ''}>${S.libLoading ? 'Checking' : 'Check again'}</button></div>`;
+  }).join('');
 }
 
 function drawBench() {
@@ -1087,13 +1163,10 @@ function openModel(sha) {
   });
 }
 
-// comma's own on-device model: the model index lists only big models, so the page knows this one's hash
-// and size (the same as the server's built-in list), and the server downloads it by hash.
-const SMALL_MODELS = [{ name: 'comma small model (on-device)', sha256: '350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82', bytes: 69671018 }];
 // A small model is downloaded to be mixed with a big one: it is never
 // prepared or picked to drive.
 function openSmall(sha) {
-  const m = S.catalog && SMALL_MODELS.find(x => x.sha256 === sha);
+  const m = smallList().find(x => x.sha256 === sha);
   if (!m) return;
   const dl = S.downloads[sha];
   const going = dl && (dl.state === 'started' || dl.state === 'progress');
@@ -1112,7 +1185,7 @@ function openSmall(sha) {
   }
   sheet({
     title: m.name,
-    body: `<p>The small model that runs on the comma itself. It cannot drive here: download it, then pick it in Mix two models to combine it with a big model.</p>` +
+    body: `<p>A small model, the kind that runs on the comma itself. It cannot drive here: download it, then pick it in Mix two models to combine it with a large model.</p>` +
       (have ? '<p>It is on this ' + machine() + '.</p>' : `<p>${m.bytes ? size(m.bytes) + ' to download.' : ''}</p>`) +
       (going ? `<div class="progress"><i style="width:${(dl.frac * 100).toFixed(1)}%"></i></div><p class="note">${size(dl.bytes)} of ${size(dl.total)}${dl.rate_bps ? ', ' + (dl.rate_bps / 1e6).toFixed(1) + ' MB/s' : ''}</p>` : '') +
       (why && !going && !have ? `<div class="why">${esc(why)}</div>` : ''),
@@ -1565,6 +1638,7 @@ function go(tab) {
   for (const b of $('tabs').children) b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
   if (location.hash.slice(1) !== tab) history.replaceState(null, '', '#' + tab);
   if (tab === 'settings' || tab === 'system') loadSystem();
+  if (tab === 'models') loadSmall();
   mark(...Object.keys(DRAW));
   if (changed) window.scrollTo(0, 0);
 }
@@ -1573,7 +1647,7 @@ window.addEventListener('hashchange', () => go(location.hash.slice(1)));
 
 const DRAW = {
   status: drawStatus, budget: drawBudget, host: drawHost, hw: drawHw,
-  models: drawModels, mix: drawMix, library: drawLibrary, bench: drawBench,
+  models: drawModels, mix: drawMix, library: drawLibrary, small: drawSmall, bench: drawBench,
   settings: drawSettings, system: drawSystem,
 };
 
@@ -1661,14 +1735,15 @@ function handle(m) {
       if (S.hello && S.hello.version !== m.version) toast('Now running ' + m.version);
       S.hello = m; mark('system'); break;
     case 'server': S.server = m; mark('status', 'system'); break;
-    case 'link': S.link = m; mark('status', 'budget', 'models', 'library', 'bench', 'settings', 'system'); break;
+    case 'link': S.link = m; mark('status', 'budget', 'models', 'library', 'small', 'bench', 'settings', 'system'); break;
     case 'engine': S.engine = m; mark('status', 'models', 'bench'); break;
-    case 'inventory': S.inventory = m; mark('status', 'models', 'mix', 'library'); break;
-    case 'catalog': S.catalog = m; S.libLoading = false; mark('library', 'status'); break;
+    case 'inventory': S.inventory = m; mark('status', 'models', 'mix', 'library', 'small'); break;
+    case 'catalog': S.catalog = m; S.libLoading = false; mark('library', 'status'); loadSmall(); break;
     case 'download':
       S.downloads[m.sha256] = m;
       if (m.state === 'failed') toast('The download failed: ' + m.detail);
-      mark('library');
+      if (m.state !== 'started' && m.state !== 'progress') loadSmall();
+      mark('library', 'small');
       break;
     case 'benchmark': S.bench = m; mark('bench'); break;
     case 'stats': addStats(m); S.stats = m; S.statsAt = Date.now(); mark('budget', 'status'); break;

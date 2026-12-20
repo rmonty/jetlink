@@ -100,11 +100,28 @@ The same commands on a built `jetlink-server`: `jetlink-server models list
 Disk use: `jetlink models inventory` (installer), `jetlink-server models
 inventory`, or **Models** in the apps.
 
+## Large and small models
+
+The web page's Models tab has two sections. **Large models** are the ones that
+drive: what is on this computer, and the library of every model the model index
+lists, in a folder for each of the index's folders (closed, except the folder
+of the model in use). **Small models (for mixing)** are comma's on-device
+models. They cannot be prepared or driven here; they exist to be mixed with a
+large model.
+
+The small models come from a list, `small-models.json`, kept on the
+`small-models` branch of the jetlink repository (its source is the
+[small-models](../small-models/README.md) directory), so one can be added
+without a release. The server fetches it at most once an hour, with the model
+index and by `jetlink models list --refresh`, keeps the last copy that parsed
+in its cache, and works offline from that copy. With neither it lists the one
+model built in, comma's small model.
+
 ## Mix two models
 
 On the web page's Models tab, **Mix two models** builds a model that steers like
 one downloaded model and uses the gas and brake of another. Either can be
-comma's small on-device model (listed in the library as a small model; download
+comma's small on-device model (listed under Small models; download
 it there, or `jetlink models fetch 350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82`),
 mixed with a big one. A small model cannot be prepared or driven on its own.
 Pick both, name it,

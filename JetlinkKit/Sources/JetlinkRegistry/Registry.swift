@@ -41,6 +41,7 @@ public struct LocalModel: Sendable, Equatable {
 ///
 ///     index.json         the last model index that parsed, as served; its mtime is when it was fetched
 ///     local-models.json  [{"sha256", "bytes", "name", "added_at"}] for models imported from disk
+///     small-models.json  the last small-model list that parsed (`SmallModels`), as served
 ///
 /// Each is written atomically, and every read-modify-write holds a lock,
 /// because the control layer, a download and an index refresh can all be
@@ -126,8 +127,37 @@ public final class Registry: Sendable {
         error = failure.message
       }
     }
+    // the small models ride along: the same hour, and never a reason to fail
+    await refreshSmallModels(force: refresh, maxAge: maxAge)
     guard let current else { return Registry.emptyCatalog(error: error) }
     return payload(current.index, fetchedAt: current.fetchedAt, error: error)
+  }
+
+  // MARK: - the small models
+
+  /// The small models a server lists: the last list that parsed, else the one
+  /// built in. Disk only.
+  public func smallModels() -> [ExtraModel] {
+    Files.readJSON(layout.smallModelsURL).flatMap { SmallModels.parse($0) } ?? ExtraModel.all
+  }
+
+  /// The small model list again when none is kept, the kept one is older than
+  /// `maxAge`, or `force` says so. A download that fails, is not JSON or lists
+  /// nothing usable is left alone, and the kept list stays.
+  private func refreshSmallModels(force: Bool, maxAge: TimeInterval) async {
+    let onDisk = Files.status(layout.smallModelsURL)
+    let age = Date().timeIntervalSince1970 - (onDisk?.modified ?? 0)
+    if !force && onDisk?.isFile == true && age <= maxAge { return }
+    do {
+      let body = try await http.get(SmallModels.url, timeout: SmallModels.timeout)
+      guard let data = try? JSON.parse(body), SmallModels.parse(data) != nil else {
+        Registry.log.info("the small model list at \(SmallModels.url, privacy: .public) cannot be used")
+        return
+      }
+      try body.write(to: layout.smallModelsURL, options: .atomic)
+    } catch {
+      Registry.log.info("small model list not refreshed: \(String(describing: error), privacy: .public)")
+    }
   }
 
   /// The index as served, kept only once it parses: `fetch_index` then the
@@ -200,7 +230,7 @@ public final class Registry: Sendable {
   /// The size the model index gives an ONNX, nil for one it does not know.
   /// Disk only.
   public func size(for sha256: String) -> Int64? {
-    modelIndex()?.size(oid: sha256) ?? ExtraModel.find(sha256: sha256)?.size
+    modelIndex()?.size(oid: sha256) ?? smallModels().first { $0.sha256 == sha256 }?.size
   }
 
   /// A human name and a ref for a model identity; either may be nil.
@@ -214,9 +244,11 @@ public final class Registry: Sendable {
   private func nameLookup() -> (String) -> (name: String?, ref: String?) {
     let index = modelIndex()
     let locals = localModels()
+    let smalls = smallModels()
     return { sha256 in
       let name =
-        index?.listed(oid: sha256)?.name ?? locals.first { $0.sha256 == sha256 }?.name ?? ExtraModel.find(sha256: sha256)?.name
+        index?.listed(oid: sha256)?.name ?? locals.first { $0.sha256 == sha256 }?.name
+        ?? smalls.first { $0.sha256 == sha256 }?.name
       return (name, index?.ref(oid: sha256))
     }
   }
@@ -273,7 +305,9 @@ public final class Registry: Sendable {
       return try await resolve(ref: refOrSHA256)
     }
     if CacheLayout.isSHA256(refOrSHA256) {
-      if let extra = ExtraModel.find(sha256: refOrSHA256) { return Pointer(oid: extra.sha256, size: extra.size) }
+      if let extra = smallModels().first(where: { $0.sha256 == refOrSHA256 }) {
+        return Pointer(oid: extra.sha256, size: extra.size)
+      }
       let size = try await lookup(
         { $0.size(oid: refOrSHA256) }, missing: "size for \(refOrSHA256.prefix(16)) unknown: it is not in the model index")
       return Pointer(oid: refOrSHA256, size: size)
@@ -424,6 +458,7 @@ public final class Registry: Sendable {
   public func inventory(artifactTag: String?, artifactSuffix: String, loaded: String?) -> InventoryEvent {
     let known = knownSHAs()
     let name = nameLookup()
+    let smalls = Set(smallModels().map(\.sha256))
     var models: [InventoryModel] = []
     var modelsBytes: Int64 = 0
     for fileName in Files.names(in: layout.models) where fileName.hasSuffix(".onnx") {
@@ -436,7 +471,7 @@ public final class Registry: Sendable {
       models.append(
         InventoryModel(
           sha256: sha256, bytes: status.size, path: url.path(percentEncoded: false), name: modelName, ref: ref,
-          kind: ExtraModel.find(sha256: sha256)?.kind))
+          kind: smalls.contains(sha256) ? "small" : nil))
       modelsBytes += status.size
     }
 
@@ -514,7 +549,7 @@ public final class Registry: Sendable {
     for oid in modelIndex()?.sizes.keys.sorted() ?? [] {
       out[String(oid.prefix(16))] = oid
     }
-    for extra in ExtraModel.all {
+    for extra in smallModels() {
       out[String(extra.sha256.prefix(16))] = extra.sha256
     }
     for local in localModels() where CacheLayout.isSHA256(local.sha256) {

@@ -28,6 +28,8 @@ public struct CacheLayout: Sendable, Equatable {
   /// The last model index that parsed, as it was served.
   public var indexURL: URL { registry.appending(path: "index.json") }
   public var localModelsURL: URL { registry.appending(path: "local-models.json") }
+  /// The last small-model list that parsed, as it was served (`SmallModels`).
+  public var smallModelsURL: URL { registry.appending(path: "small-models.json") }
   /// What a server before the model index kept in `registry/`, which nothing
   /// reads now: removed once the first index is kept.
   public var formerRegistryFiles: [URL] { ["catalog.json", "pointers.json"].map { registry.appending(path: $0) } }

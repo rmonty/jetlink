@@ -310,3 +310,62 @@ struct IndexLookupTests {
     #expect(neither?.message == "'nothex' is neither a 40 character ref nor a 64 character sha256")
   }
 }
+
+/// The small-model list: parsed entry by entry, kept as served, and the
+/// built-in model when there is none.
+struct SmallModelListTests {
+  private static let hash = String(repeating: "ab", count: 32)
+  private static let other = String(repeating: "cd", count: 32)
+
+  private static func list(_ models: String, schema: Int = 1) -> Data {
+    Data(#"{"schema":\#(schema),"models":[\#(models)]}"#.utf8)
+  }
+
+  private static func entry(_ name: String, _ sha256: String, _ size: Int) -> String {
+    #"{"name":"\#(name)","sha256":"\#(sha256)","size":\#(size)}"#
+  }
+
+  @Test func aBadEntryCostsOnlyItself() throws {
+    let data = SmallModelListTests.list(
+      [
+        SmallModelListTests.entry("good", SmallModelListTests.hash, 7),
+        SmallModelListTests.entry("short hash", "abc", 7),
+        SmallModelListTests.entry("no size", SmallModelListTests.other, 0),
+        SmallModelListTests.entry("", SmallModelListTests.other, 7),
+        SmallModelListTests.entry("again", SmallModelListTests.hash, 9),
+      ].joined(separator: ","))
+    let models = try #require(SmallModels.parse(try JSON.parse(data)))
+    #expect(models.map(\.name) == ["good"])
+    #expect(models.first?.sha256 == SmallModelListTests.hash && models.first?.size == 7)
+  }
+
+  @Test func aListThatCannotBeUsedIsRefused() throws {
+    let good = SmallModelListTests.entry("good", SmallModelListTests.hash, 7)
+    #expect(SmallModels.parse(try JSON.parse(SmallModelListTests.list(good, schema: 2))) == nil)
+    #expect(SmallModels.parse(try JSON.parse(SmallModelListTests.list(""))) == nil)
+    #expect(SmallModels.parse(try JSON.parse(Data("[]".utf8))) == nil)
+  }
+
+  @Test func theListIsFetchedKeptAndUsedOffline() async throws {
+    let tmp = try TemporaryDirectory()
+    let served = SmallModelListTests.list(SmallModelListTests.entry("served", SmallModelListTests.hash, 7))
+    let net = MockNet(RegistryFixture.indexRoutes([SmallModels.url: .body(served)]))
+    let registry = Registry(layout: tmp.layout, session: net.session)
+    #expect(registry.smallModels() == ExtraModel.all, "the built-in model until a list is kept")
+
+    _ = await registry.catalog()
+    #expect(registry.smallModels().map(\.name) == ["served"])
+    #expect(try Data(contentsOf: tmp.layout.smallModelsURL) == served)
+    #expect(registry.size(for: SmallModelListTests.hash) == 7)
+    _ = await registry.catalog()
+    #expect(net.count(SmallModels.url) == 1, "a fresh list must not go to the network")
+
+    let offline = Registry(layout: tmp.layout, session: MockNet().session)
+    _ = await offline.catalog(refresh: true)
+    #expect(offline.smallModels().map(\.name) == ["served"], "offline keeps the last list")
+
+    let broken = Registry(layout: tmp.layout, session: MockNet([SmallModels.url: .body(Data("<html>".utf8))]).session)
+    _ = await broken.catalog(refresh: true)
+    #expect(try Data(contentsOf: tmp.layout.smallModelsURL) == served, "a download that is not a list is ignored")
+  }
+}

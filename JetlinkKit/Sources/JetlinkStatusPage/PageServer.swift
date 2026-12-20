@@ -229,6 +229,12 @@
       case ("GET", "/api/system"):
         if let refusal = refusal(file, session) { return refusal }
         return PageResponse.json(200, system?.info() ?? ["installed": false])
+      case ("GET", "/api/small"):
+        guard mayWatch else { return PageServer.signInFirst }
+        condition.lock()
+        let controller = self.controller
+        condition.unlock()
+        return PageResponse.json(200, ["models": controller?.smallModelList() ?? []])
       case ("GET", "/api/task"):
         if let refusal = refusal(file, session) { return refusal }
         return PageResponse.json(200, system?.task() ?? ["state": "none"])

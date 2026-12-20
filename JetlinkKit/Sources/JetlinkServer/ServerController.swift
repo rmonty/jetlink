@@ -22,6 +22,12 @@ public protocol ModelRegistry: Sendable {
   func importModelFile(at url: URL, name: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> String
   func inventory(artifactTag: String?, artifactSuffix: String, loaded: String?) -> InventoryEvent
   func remove(sha256: String, artifacts: Bool, model: Bool) throws
+  /// The small models a server can fetch and mix: the kept list, else the built-in one.
+  func smallModels() -> [ExtraModel]
+}
+
+extension ModelRegistry {
+  public func smallModels() -> [ExtraModel] { ExtraModel.all }
 }
 
 /// The control channel's semantics in process: the Swift form of
@@ -218,6 +224,15 @@ public final class ServerController: @unchecked Sendable {
     inventoryAt = now
     lock.unlock()
     return payload
+  }
+
+  /// The small models the page lists, and which of them are on disk. Page only:
+  /// the control protocol carries no list of them.
+  public func smallModelList() -> [[String: Any]] {
+    let present = Set(inventory().models.map(\.sha256))
+    return registry.smallModels().map { (model: ExtraModel) -> [String: Any] in
+      ["name": model.name, "sha256": model.sha256, "bytes": model.size, "downloaded": present.contains(model.sha256)]
+    }
   }
 
   private func publishInventory() {
@@ -615,7 +630,7 @@ public final class ServerController: @unchecked Sendable {
   /// catalog row the user chose, for a model two rows share.
   private func prepare(_ sha256: String, frameSkip: Int, ref: String? = nil) async throws -> [String: JSONValue] {
     guard CacheLayout.isSHA256(sha256) else { throw ControlError.refused("sha256 must be a lowercase SHA-256 digest") }
-    if ExtraModel.find(sha256: sha256) != nil {
+    if registry.smallModels().contains(where: { $0.sha256 == sha256 }) {
       throw ControlError.refused("a small model is only mixed with a big one, not driven: pick a big model")
     }
     let entry = try server.cache.entry(sha256)
