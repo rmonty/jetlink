@@ -3,7 +3,7 @@ Unreleased
 ==========
 **Jetson**
 * **Mix two models.** The Models tab on the web page builds a model that steers like one and uses another's gas and brake, from two downloaded models. It is added to the list like an imported one and is never selected automatically. Also `jetlink models mix`. Needs `pip install onnx` on the Jetson.
-* **comma's small model can be downloaded and mixed.** The Models tab has a **Small models (for mixing)** section, and `jetlink models list` lists them, marked as small models. The small models come from a list on the repo's `small-models` branch, fetched hourly and kept for offline use, so more can be added without a release. Download it, then pick it in either slot of Mix two models. It is never offered to drive, and `jetlink models fetch 350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82` works.
+* **comma's small model can be downloaded and mixed.** The Models tab has a **Small models (for mixing)** section, and `jetlink models list` lists them, marked as small models. The small models are read from comma's own listing on Hugging Face (any ONNX under 200 MB in `commaai/openpilot_driving_models`), fetched hourly and kept for offline use, so new ones need no release. Download it, then pick it in either slot of Mix two models. It is never offered to drive, and `jetlink models fetch 350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82` works.
 * **The Models tab is easier to read.** Large models and small models are separate sections, and the library is a closed folder for each of the index's folders, opened for the model in use.
 
 Jetlink v0.11.2

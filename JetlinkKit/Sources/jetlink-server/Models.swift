@@ -91,7 +91,7 @@
             "\(right("\(model.index)", 3))  \(left(String(model.name.prefix(44)), 44)) \(left(String(model.ref.prefix(10)), 10)) "
               + "\(left(String(model.buildTime.prefix(10)), 10)) \(right(size, 7))  \(state[model.sha256 ?? ""] ?? "-")")
         }
-        // Small models, from the small-models list: mixed with a big one, never driven.
+        // Small models, from comma's Hugging Face listing: mixed with a big one, never driven.
         for extra in registry.smallModels() {
           console.out(
             "\(right("-", 3))  \(left(String(extra.name.prefix(44)), 44)) \(left(String(extra.sha256.prefix(10)), 10)) "

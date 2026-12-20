@@ -11,7 +11,7 @@ public struct ExtraModel: Sendable, Equatable {
 
   /// comma's small on-device model, from commaai/openpilot_driving_models
   /// (26ada517-d522-4c97-b358-c91c34bf40b1/16384/big_driving_supercombo.onnx).
-  /// What a server lists when it has neither fetched `SmallModels.url` nor kept a copy.
+  /// What a server lists when it has neither fetched `SmallModels.url` nor kept a listing.
   public static let all: [ExtraModel] = [
     ExtraModel(
       name: "comma small model (on-device)",
@@ -24,37 +24,33 @@ public struct ExtraModel: Sendable, Equatable {
   }
 }
 
-/// The small models a server can fetch and mix: a list kept in the jetlink
-/// repo (the `small-models` branch), so one is added without a new release.
+/// The small models a server can fetch and mix, read from comma's own listing
+/// of its driving model exports on Hugging Face: every file there has its hash
+/// and size, and comma's big models are 700 MB or more, so an ONNX under
+/// `sizeLimit` is a small one. A new small model needs no release.
 ///
-///     {"schema": 1, "models": [{"name", "sha256", "size", "source", "note"}]}
-///
-/// Only `name`, `sha256` and `size` are read; `source` and `note` are for
-/// people. The server keeps the last list that parsed in
+/// The server keeps the last listing that parsed in
 /// `<cache>/registry/small-models.json` and falls back to `ExtraModel.all`.
 public enum SmallModels {
-  public static let url = "https://raw.githubusercontent.com/rmonty/jetlink/small-models/small-models.json"
-  /// The list's own version: another one describes fields we would misread.
-  public static let schema = 1
-  public static let timeout: TimeInterval = 10
-  /// More entries than this are dropped, so a bad list cannot flood the page.
+  public static let url = "https://huggingface.co/api/models/commaai/openpilot_driving_models/tree/main?recursive=true"
+  public static let timeout: TimeInterval = 15
+  /// An ONNX smaller than this many bytes is a small model.
+  public static let sizeLimit: Int64 = 200_000_000
+  /// More entries than this are dropped, so a bad listing cannot flood the page.
   public static let limit = 50
-
-  /// The listed models, in order, or nil for a list that cannot be used: not a
-  /// JSON object, another schema, or no valid entry. An entry that is
-  /// malformed (name, 64 hex sha256, size above zero) costs that entry only.
+  /// The small models in the listing, in its order, or nil for one that cannot
+  /// be used: not a JSON array, or no small ONNX in it. A file that is not an
+  /// ONNX, is a big model, or has no valid hash costs only itself.
   static func parse(_ data: JSON) -> [ExtraModel]? {
-    guard let object = data.object, case .int(let version)? = object["schema"], version == Int64(schema) else {
-      return nil
-    }
     var models: [ExtraModel] = []
     var seen = Set<String>()
-    for entry in object["models"]?.array ?? [] {
-      guard let name = entry["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-        let sha256 = entry["sha256"]?.string, CacheLayout.isSHA256(sha256), !seen.contains(sha256),
-        case .int(let size)? = entry["size"], size > 0
+    for entry in data.array ?? [] {
+      guard entry["type"]?.string == "file", let path = entry["path"]?.string, path.hasSuffix(".onnx"),
+        let sha256 = entry["lfs"]?["oid"]?.string, CacheLayout.isSHA256(sha256), !seen.contains(sha256),
+        case .int(let size)? = entry["lfs"]?["size"], size > 0, size < sizeLimit
       else { continue }
       seen.insert(sha256)
+      let name = ExtraModel.find(sha256: sha256)?.name ?? "comma small model (\(path.prefix(8)))"
       models.append(ExtraModel(name: name, sha256: sha256, size: size, kind: "small"))
       if models.count == limit { break }
     }

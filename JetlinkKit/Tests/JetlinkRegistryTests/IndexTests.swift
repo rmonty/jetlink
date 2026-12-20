@@ -317,55 +317,61 @@ struct SmallModelListTests {
   private static let hash = String(repeating: "ab", count: 32)
   private static let other = String(repeating: "cd", count: 32)
 
-  private static func list(_ models: String, schema: Int = 1) -> Data {
-    Data(#"{"schema":\#(schema),"models":[\#(models)]}"#.utf8)
+  private static func listing(_ files: String) -> Data {
+    Data("[\(files)]".utf8)
   }
 
-  private static func entry(_ name: String, _ sha256: String, _ size: Int) -> String {
-    #"{"name":"\#(name)","sha256":"\#(sha256)","size":\#(size)}"#
+  private static func file(_ path: String, _ sha256: String, _ size: Int) -> String {
+    #"{"type":"file","path":"\#(path)","size":\#(size),"lfs":{"oid":"\#(sha256)","size":\#(size)}}"#
   }
 
-  @Test func aBadEntryCostsOnlyItself() throws {
-    let data = SmallModelListTests.list(
+  @Test func onlySmallOnnxFilesAreListed() throws {
+    let data = SmallModelListTests.listing(
       [
-        SmallModelListTests.entry("good", SmallModelListTests.hash, 7),
-        SmallModelListTests.entry("short hash", "abc", 7),
-        SmallModelListTests.entry("no size", SmallModelListTests.other, 0),
-        SmallModelListTests.entry("", SmallModelListTests.other, 7),
-        SmallModelListTests.entry("again", SmallModelListTests.hash, 9),
+        SmallModelListTests.file("26ada517-aaaa/16384/big_driving_supercombo.onnx", SmallModelListTests.hash, 7),
+        SmallModelListTests.file("1365126a-bbbb/12864/big_driving_supercombo.onnx", SmallModelListTests.other, 766_000_000),
+        SmallModelListTests.file("notes.txt", SmallModelListTests.other, 7),
+        SmallModelListTests.file("x/short.onnx", "abc", 7),
+        #"{"type":"directory","path":"26ada517-aaaa"}"#,
       ].joined(separator: ","))
     let models = try #require(SmallModels.parse(try JSON.parse(data)))
-    #expect(models.map(\.name) == ["good"])
+    #expect(models.map(\.name) == ["comma small model (26ada517)"])
     #expect(models.first?.sha256 == SmallModelListTests.hash && models.first?.size == 7)
   }
 
-  @Test func aListThatCannotBeUsedIsRefused() throws {
-    let good = SmallModelListTests.entry("good", SmallModelListTests.hash, 7)
-    #expect(SmallModels.parse(try JSON.parse(SmallModelListTests.list(good, schema: 2))) == nil)
-    #expect(SmallModels.parse(try JSON.parse(SmallModelListTests.list(""))) == nil)
-    #expect(SmallModels.parse(try JSON.parse(Data("[]".utf8))) == nil)
+  @Test func theKnownSmallModelKeepsItsName() throws {
+    let known = ExtraModel.all[0]
+    let data = SmallModelListTests.listing(SmallModelListTests.file("26ada517/16384/a.onnx", known.sha256, Int(known.size)))
+    #expect(try #require(SmallModels.parse(try JSON.parse(data))).map(\.name) == [known.name])
   }
 
-  @Test func theListIsFetchedKeptAndUsedOffline() async throws {
+  @Test func aListingThatCannotBeUsedIsRefused() throws {
+    #expect(SmallModels.parse(try JSON.parse(Data("[]".utf8))) == nil)
+    #expect(SmallModels.parse(try JSON.parse(Data(#"{"error":"nope"}"#.utf8))) == nil)
+    let big = SmallModelListTests.file("a/b/c.onnx", SmallModelListTests.hash, 766_000_000)
+    #expect(SmallModels.parse(try JSON.parse(SmallModelListTests.listing(big))) == nil)
+  }
+
+  @Test func theListingIsFetchedKeptAndUsedOffline() async throws {
     let tmp = try TemporaryDirectory()
-    let served = SmallModelListTests.list(SmallModelListTests.entry("served", SmallModelListTests.hash, 7))
+    let served = SmallModelListTests.listing(SmallModelListTests.file("26ada517/16384/a.onnx", SmallModelListTests.hash, 7))
     let net = MockNet(RegistryFixture.indexRoutes([SmallModels.url: .body(served)]))
     let registry = Registry(layout: tmp.layout, session: net.session)
-    #expect(registry.smallModels() == ExtraModel.all, "the built-in model until a list is kept")
+    #expect(registry.smallModels() == ExtraModel.all, "the built-in model until a listing is kept")
 
     _ = await registry.catalog()
-    #expect(registry.smallModels().map(\.name) == ["served"])
+    #expect(registry.smallModels().map(\.name) == ["comma small model (26ada517)"])
     #expect(try Data(contentsOf: tmp.layout.smallModelsURL) == served)
     #expect(registry.size(for: SmallModelListTests.hash) == 7)
     _ = await registry.catalog()
-    #expect(net.count(SmallModels.url) == 1, "a fresh list must not go to the network")
+    #expect(net.count(SmallModels.url) == 1, "a fresh listing must not go to the network")
 
     let offline = Registry(layout: tmp.layout, session: MockNet().session)
     _ = await offline.catalog(refresh: true)
-    #expect(offline.smallModels().map(\.name) == ["served"], "offline keeps the last list")
+    #expect(offline.smallModels().count == 1, "offline keeps the last listing")
 
     let broken = Registry(layout: tmp.layout, session: MockNet([SmallModels.url: .body(Data("<html>".utf8))]).session)
     _ = await broken.catalog(refresh: true)
-    #expect(try Data(contentsOf: tmp.layout.smallModelsURL) == served, "a download that is not a list is ignored")
+    #expect(try Data(contentsOf: tmp.layout.smallModelsURL) == served, "a download that is not a listing is ignored")
   }
 }

@@ -109,13 +109,13 @@ of the model in use). **Small models (for mixing)** are comma's on-device
 models. They cannot be prepared or driven here; they exist to be mixed with a
 large model.
 
-The small models come from a list, `small-models.json`, kept on the
-`small-models` branch of the jetlink repository (its source is the
-[small-models](../small-models/README.md) directory), so one can be added
-without a release. The server fetches it at most once an hour, with the model
-index and by `jetlink models list --refresh`, keeps the last copy that parsed
-in its cache, and works offline from that copy. With neither it lists the one
-model built in, comma's small model.
+The small models come from comma's own listing of its driving model exports on
+Hugging Face (`commaai/openpilot_driving_models`), where every file has its hash
+and size. Comma's large models there are 700 MB or more, so an ONNX under
+200 MB is a small model, and a new one needs no release. The server fetches the
+listing at most once an hour, with the model index and by `jetlink models list
+--refresh`, keeps the last copy that parsed in its cache, and works offline from
+that copy. With neither it lists the one model built in, comma's small model.
 
 ## Mix two models
 

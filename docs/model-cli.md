@@ -52,9 +52,9 @@ jetlink models prepare   REF_OR_SHA256 [--backend auto|trt|ort] [--device D]
   `--tensorrt-libs` itself; `jetlink-server models prepare` on a PC needs it
   ([the server command](installation-reference.md#the-server-command)).
 - `REF_OR_SHA256` is a ref, or the SHA-256 of a model the model index knows,
-  or of a small model on the small-model list (`small-models.json`, see
+  or of a small model in comma's Hugging Face listing (see
   [models](models.md#large-and-small-models)), such as comma's on-device model
-  (`350a47ea…1d82`), which is built in.
+  (`350a47ea…1d82`), which is also built in.
 - Output a script reads goes to standard output; progress and warnings go to
   standard error.
 
