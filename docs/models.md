@@ -116,7 +116,7 @@ names it, without the pull request number. An export of 200 MB or more is a
 large model and is not listed. The newest 20 are listed, and a new one needs no
 release.
 
-The small list is read from GitHub only when you click **Check again** on the Models tab, or run
+The small list is read from GitHub only when you click **Check for new small models** (or **Check again** in the Library card) on the Models tab, or run
 `jetlink models list --refresh`, at most once every 10 minutes. Connecting, the
 timer and opening the tab never ask GitHub. Each walk is two commit lists and
 the pointer of each commit not read before, at most 25 requests (the rest

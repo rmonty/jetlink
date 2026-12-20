@@ -234,7 +234,9 @@
         condition.lock()
         let controller = self.controller
         condition.unlock()
-        return PageResponse.json(200, ["models": controller?.smallModelList() ?? []])
+        var reply: [String: Any] = ["models": controller?.smallModelList() ?? []]
+        for (key, value) in controller?.smallModelStatus() ?? [:] { reply[key] = value }
+        return PageResponse.json(200, reply)
       case ("GET", "/api/task"):
         if let refusal = refusal(file, session) { return refusal }
         return PageResponse.json(200, system?.task() ?? ["state": "none"])

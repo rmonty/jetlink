@@ -60,6 +60,8 @@ public final class Registry: Sendable {
   let session: URLSession
   let http: HTTP
   private let lock = Mutex(())
+  /// Why the last small-model check failed, for the page; memory only.
+  private let smallError = Mutex<String?>(nil)
   /// The kept index as last parsed, and the file's (mtime, size) then: it is
   /// read for every name a payload carries, and parsed again only when it changed.
   private let kept = Mutex<(stamp: [Double], index: ModelIndex?)?>(nil)
@@ -128,12 +130,20 @@ public final class Registry: Sendable {
       }
     }
     // only a user's refresh reads the small models; this one is rate limited by the kept file
-    if refresh { _ = await refreshSmallModels() }
+    if refresh {
+      let failure = await refreshSmallModels()
+      smallError.withLock { $0 = failure }
+    }
     guard let current else { return Registry.emptyCatalog(error: error) }
     return payload(current.index, fetchedAt: current.fetchedAt, error: error)
   }
 
   // MARK: - the small models
+
+  /// When the small list was last asked for (seconds, 0 never) and why that failed, if it did.
+  public func smallStatus() -> (checked: Int64, error: String?) {
+    (SmallModels.seconds(Files.readJSON(layout.smallModelsURL), "lastAttempt"), smallError.withLock { $0 })
+  }
 
   /// The small models a server lists: the last list that parsed, else the one
   /// built in. Disk only.

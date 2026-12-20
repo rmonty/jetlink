@@ -1083,12 +1083,17 @@ async function loadSmall() {
   if (S.auth === 'required' && !S.signedIn) return;
   try {
     const r = await api('GET', 'api/small');
-    if (Array.isArray(r.models) && r.models.length) { S.small = r.models; mark('small', 'library'); }
+    if (Array.isArray(r.models) && r.models.length) S.small = r.models;
+    S.smallInfo = { checked: r.checked || 0, error: r.error || '' };
   } catch (_) { /* the list it has stays */ }
+  S.smallChecking = false; mark('small', 'library');
 }
 function drawSmall() {
   if (S.tab !== 'models') return;
   const have = new Set(S.inventory ? S.inventory.models.map(m => m.sha256) : []);
+  const info = S.smallInfo || { checked: 0, error: '' };
+  const note = S.smallChecking ? 'Asking GitHub' : info.error ? esc(info.error) : info.checked ? `Checked ${new Date(info.checked * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. It asks GitHub at most once every 10 minutes.` : 'Not checked yet: only the built-in model is listed.';
+  const bar = `<div class="btns"><button type="button" class="btn small" id="small-check"${controls() && !S.smallChecking ? '' : ' disabled'}>${S.smallChecking ? 'Checking' : 'Check for new small models'}</button></div><p class="note"${info.error ? ' style="color:var(--bad)"' : ''}>${note}</p>`;
   $('small').innerHTML = smallList().map(m => {
     const dl = S.downloads[m.sha256];
     let right;
@@ -1096,7 +1101,7 @@ function drawSmall() {
     else if (have.has(m.sha256)) right = '<span class="badge t-good">Downloaded</span>';
     else right = `<span class="sub">${size(m.bytes)}</span>`;
     return `<button type="button" class="row linkrow" data-small="${esc(m.sha256)}"${controls() ? '' : ' disabled'}><span class="k"><b>${esc(m.name)}</b><span class="sub">small model, for mixing</span></span><span class="v">${right}</span><span class="chev" aria-hidden="true">›</span></button>`;
-  }).join('');
+  }).join('') + bar;
 }
 
 function drawBench() {
@@ -1681,6 +1686,10 @@ async function tapped(t) {
     case 'lib-load':
       S.libLoading = true; mark('library');
       try { await command({ cmd: 'catalog', refresh: !!S.catalog }); } catch (err) { toast(err.message); S.libLoading = false; mark('library'); }
+      return;
+    case 'small-check':
+      S.smallChecking = true; mark('small');
+      try { await command({ cmd: 'catalog', refresh: true }); } catch (err) { toast(err.message); S.smallChecking = false; mark('small'); }
       return;
     case 'bench-stop':
       try { await command({ cmd: 'cancel_benchmark' }); } catch (err) { toast(err.message); }

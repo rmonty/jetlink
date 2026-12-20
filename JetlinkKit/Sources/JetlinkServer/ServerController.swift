@@ -24,10 +24,13 @@ public protocol ModelRegistry: Sendable {
   func remove(sha256: String, artifacts: Bool, model: Bool) throws
   /// The small models a server can fetch and mix: the kept list, else the built-in one.
   func smallModels() -> [ExtraModel]
+  /// When the small list was last asked for, and why that failed.
+  func smallStatus() -> (checked: Int64, error: String?)
 }
 
 extension ModelRegistry {
   public func smallModels() -> [ExtraModel] { ExtraModel.all }
+  public func smallStatus() -> (checked: Int64, error: String?) { (0, nil) }
 }
 
 /// The control channel's semantics in process: the Swift form of
@@ -235,6 +238,13 @@ public final class ServerController: @unchecked Sendable {
     }
   }
 
+  /// When the page last asked GitHub for the small list, and why it failed. Page only.
+  public func smallModelStatus() -> [String: Any] {
+    let status = registry.smallStatus()
+    var out: [String: Any] = ["checked": status.checked]
+    if let error = status.error { out["error"] = error }
+    return out
+  }
   private func publishInventory() {
     publish(.inventory(inventory(fresh: true)))
   }

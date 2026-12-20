@@ -430,6 +430,19 @@ struct SmallModelListTests {
     #expect(registry.smallModels() == ExtraModel.all)
   }
 
+  @Test func theStatusTellsWhenAndWhyAfterAUserRefresh() async throws {
+    let tmp = try TemporaryDirectory()
+    let failing = SmallModelListTests.routes([SmallModels.commitsURL(path: SmallModels.paths[0]): .failure])
+    let net = MockNet(RegistryFixture.indexRoutes().merging(failing) { _, new in new })
+    let registry = Registry(layout: tmp.layout, session: net.session)
+    #expect(registry.smallStatus().checked == 0)
+    #expect(registry.smallStatus().error == nil)
+    _ = await registry.catalog(refresh: true)
+    let status = registry.smallStatus()
+    #expect(status.checked > Int64(Date().timeIntervalSince1970) - 60)
+    #expect(status.error?.contains("GitHub") == true)
+  }
+
   @Test func aRateLimitBacksOffForAnHour() async throws {
     for status in [403, 429] {
       let tmp = try TemporaryDirectory()
