@@ -25,7 +25,7 @@ extension LiteRTLowering {
     case "Sqrt": try unary(.sqrt, n)
     case "Sigmoid": try unary(.logistic, n)
     case "Relu": try unary(.relu, n)
-    case "Tanh": try unary(.tanh, n)
+    case "Tanh": try tanhAsSigmoid ? tanh(n) : unary(.tanh, n)
     case "Exp": try unary(.exp, n, .exp)
     case "Log": try unary(.log, n)
     case "Neg": try unary(.neg, n, .neg)
@@ -33,7 +33,11 @@ extension LiteRTLowering {
     case "Gelu":
       // approximate is "none" (erf) or "tanh"; GELU's options default to erf.
       let approximate = n.attribute("approximate")?.s ?? "none"
-      try unary(.gelu, n, approximate == "tanh" ? .gelu(approximate: true) : .none)
+      if approximate == "tanh", tanhAsSigmoid {
+        try tanhGelu(n)
+      } else {
+        try unary(.gelu, n, approximate == "tanh" ? .gelu(approximate: true) : .none)
+      }
     case "Softmax": try softmax(n)
     case "ReduceMean": try reduce(.mean, n)
     case "ReduceMax": try reduce(.reduceMax, n)
@@ -227,10 +231,45 @@ extension LiteRTLowering {
     emit(op, [x], [o], options)
   }
 
+  /// `x` as a one-element constant for node output `name`.
+  func scalar(_ x: Float, _ name: String) -> Value {
+    .constant(Constant(name: name, dims: [1], type: DataType.float, bytes: .owned(Elements.encode([x], as: DataType.float))))
+  }
+
   /// 1/x as DIV(1, x), as onnx2tf writes it: TFLite has no reciprocal.
   mutating func reciprocal(_ n: Node) throws {
-    let one = Constant(name: "\(n.outputs[0])__one", dims: [1], type: DataType.float, bytes: .owned(Elements.encode([1], as: DataType.float)))
-    try elementwise(.div, .constant(one), value(n.inputs[0]), n.outputs[0], .div)
+    try elementwise(.div, scalar(1, "\(n.outputs[0])__one"), value(n.inputs[0]), n.outputs[0], .div)
+  }
+
+  /// tanh x as 2 sigmoid(2x) - 1.
+  mutating func tanh(_ n: Node) throws {
+    let name = n.outputs[0]
+    let x = try value(n.inputs[0])
+    let twice = try elementwise(.add, x, x, "\(name)__twice", .add, define: false)
+    let half = sigmoid(twice, "\(name)__sigmoid")
+    let double = try elementwise(.add, half, half, "\(name)__double", .add, define: false)
+    try elementwise(.sub, .tensor(double), scalar(1, "\(name)__one"), name, .sub)
+    count("tanhs as sigmoids")
+  }
+
+  /// GELU's tanh form, x (1 + tanh z) / 2 with z = sqrt(2/pi) (x + 0.044715 x^3),
+  /// as x sigmoid(2z). In fp16 a large x only takes the sigmoid to 0 or 1.
+  mutating func tanhGelu(_ n: Node) throws {
+    let name = n.outputs[0]
+    let x = try value(n.inputs[0])
+    let k = 2 * (2 / Float.pi).squareRoot()
+    let square = try elementwise(.mul, x, x, "\(name)__square", .mul, define: false)
+    let cubic = try elementwise(.mul, .tensor(square), scalar(0.044715 * k, "\(name)__cubic"), "\(name)__scaled", .mul, define: false)
+    let slope = try elementwise(.add, .tensor(cubic), scalar(k, "\(name)__linear"), "\(name)__slope", .add, define: false)
+    let z = try elementwise(.mul, .tensor(slope), x, "\(name)__z", .mul, define: false)
+    try elementwise(.mul, x, sigmoid(z, "\(name)__sigmoid"), name, .mul)
+    count("tanhs as sigmoids")
+  }
+
+  private mutating func sigmoid(_ x: Int, _ name: String) -> Value {
+    let o = addTensor(name, model.tensors[x].shape, model.tensors[x].type)
+    emit(.logistic, [x], [o])
+    return .tensor(o)
   }
 
   // MARK: Cast, Constant, Not
@@ -911,9 +950,10 @@ extension LiteRTLowering {
         count("finite mask fills")
       }
       let term = zip(keepFull, fills).map { $0 == 1 ? Float(0) : $1 }
-      let keepTensor = floatTensor(keepFull, shape, "\(name)__keep")
+      // A constant, which keeps its own rank: the GPU takes no RESHAPE of one.
+      let keepValue = Constant(name: "\(name)__keep", dims: shape, type: DataType.float16, bytes: .owned(Elements.encode(keepFull, as: DataType.float16)))
       let termTensor = floatTensor(term, shape, "\(name)__fill")
-      let kept = try elementwise(.mul, taken, .tensor(keepTensor), "\(name)__kept", .mul, define: false)
+      let kept = try elementwise(.mul, taken, .constant(keepValue), "\(name)__kept", .mul, define: false)
       let o = try define(name, out, .float32)
       emit(.add, [kept, termTensor], [o], .add)
       count("masked Wheres")

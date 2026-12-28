@@ -174,7 +174,7 @@ class TestTheTwoGadgets(unittest.TestCase):
     config.mkdir(parents=True)
     (config / 'ffs.jetlink').touch()
     (config / 'ncm.usb0').symlink_to(tmp / 'functions' / 'ncm.usb0')
-    (tmp / 'bcdDevice').write_text('0x0102\n')
+    (tmp / 'bcdDevice').write_text('0x0103\n')
     with unittest.mock.patch.object(gadget, 'GADGET_PATH', tmp):
       self.assertTrue(gadget.built_for_net())
       self.assertFalse(gadget.built_for_ios())

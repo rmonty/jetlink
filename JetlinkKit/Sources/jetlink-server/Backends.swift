@@ -1,4 +1,4 @@
-#if os(macOS) || os(Linux)
+#if os(macOS) || os(Linux) || os(Windows)
   import ArgumentParser
   import Foundation
   import JetlinkLiteRT
@@ -7,6 +7,9 @@
   #if os(Linux)
     import JetlinkLinux
     import JetlinkTRT
+  #elseif os(Windows)
+    import JetlinkTRT
+    import JetlinkWindows
   #endif
 
   /// What runs the model. `auto` is TensorRT where it loads; on Linux then
@@ -19,7 +22,7 @@
   struct BackendArguments: ParsableArguments {
     @Option(
       help:
-        "auto, trt, ort or litert. auto takes TensorRT where it loads, then on Linux LiteRT on a Vulkan GPU, else onnxruntime; a named one that cannot run here is an error."
+        "auto, trt, ort or litert. auto takes TensorRT where it loads, then on a PC LiteRT on any other GPU, else onnxruntime, which Windows leaves out; a named one that cannot run here is an error."
     )
     var backend = BackendName.auto
     @Option(
@@ -40,25 +43,26 @@
     var noNativeCoreML = false
     @Option(
       help: ArgumentHelp(
-        "LiteRT's libraries, libLiteRt and its GPU accelerator (the ai-edge-litert 2.2.0 wheel's). Default: $JETLINK_LITERT_DIR, else lib/litert beside bin/ when it is there.",
+        "LiteRT's libraries, libLiteRt and its GPU accelerator (the ai-edge-litert wheel's). Default: $JETLINK_LITERT_DIR, else lib/litert beside bin/ when it is there.",
         valueName: "dir"))
     var litertLibs: String?
 
     /// The options, with "auto" read as each backend's default device.
-    func options(keepAlive: Bool = true, keepCPUWarm: Bool = true) -> BackendOptions {
+    func options(keepAlive: Bool = true, keepCPUWarm: Bool = true, quiet: Bool = false) -> BackendOptions {
       BackendOptions(
-        device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: !noNativeCoreML, gpuTiming: gpuTiming,
+        device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: !noNativeCoreML,
+        gpuTiming: gpuTiming, quiet: quiet,
         tensorrtLibs: tensorrtLibs ?? bundledTensorRT(),
         litertLibs: litertLibs ?? LiteRtRuntime.environmentDirectory ?? bundled("lib/litert"))
     }
 
     /// The backend asked for; with none, logs why and exits 1. `auto` logs
     /// why it passed over each one it did not take.
-    func pick(keepAlive: Bool = true, keepCPUWarm: Bool = true) throws -> any EngineBackend {
+    func pick(keepAlive: Bool = true, keepCPUWarm: Bool = true, quiet: Bool = false) throws -> any EngineBackend {
       let log = ServerLog(category: "main")
       let backend: any EngineBackend
       do {
-        backend = try options(keepAlive: keepAlive, keepCPUWarm: keepCPUWarm).pick(self.backend) { name, why in
+        backend = try options(keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, quiet: quiet).pick(self.backend) { name, why in
           log.info("not using \(name.rawValue): \(why)")
         }
       } catch {
@@ -81,6 +85,8 @@
     var keepCPUWarm = true
     var nativeCoreML = true
     var gpuTiming = false
+    /// trt: Quiet Mode, whose engines can work between frames.
+    var quiet = false
     /// Where TensorRT's libraries are; nil for the loader path.
     var tensorrtLibs: String?
     /// Where LiteRT's libraries are; nil for the loader path.
@@ -91,7 +97,7 @@
     /// JETLINK_FAULT_CUDA_AFTER=N makes every frame after the first N fail
     /// as a sticky CUDA error does, to test the fatal exit.
     func trt() throws -> any EngineBackend {
-      #if os(Linux)
+      #if os(Linux) || os(Windows)
         var index = 0
         if let device {
           guard let parsed = Int(device), parsed >= 0 else { throw HostError.invalid("--device \(device) is not a CUDA device index") }
@@ -99,10 +105,10 @@
         }
         let faultAfter = ProcessInfo.processInfo.environment["JETLINK_FAULT_CUDA_AFTER"].flatMap { Int($0) }
         return TrtBackend(
-          trt: try TensorRT(device: index, libraries: tensorrtLibs), gpuTiming: gpuTiming, faultAfter: faultAfter,
+          trt: try TensorRT(device: index, libraries: tensorrtLibs), gpuTiming: gpuTiming, faultAfter: faultAfter, quiet: quiet,
           available: { Platform.memAvailableBytes() })
       #else
-        throw HostError.invalid("TensorRT runs on Linux only")
+        throw HostError.invalid("TensorRT runs on Linux and Windows only")
       #endif
     }
 
@@ -121,16 +127,24 @@
     }
 
     /// LiteRT on the GPU or the CPU, its libraries in `litertLibs` (the
-    /// ai-edge-litert wheel's). On a Linux PC the GPU is Vulkan's, through
-    /// WebGPU: an AMD or Intel GPU's way to drive. On a Mac, a way to try what
-    /// the Android app runs on a phone without a Snapdragon.
+    /// ai-edge-litert wheel's). On a PC the GPU is WebGPU's, through Vulkan
+    /// on Linux and Direct3D on Windows: an AMD or Intel GPU's way to drive.
+    /// On a Mac, a way to try what the Android app runs on a phone without a
+    /// Snapdragon.
     func litert() throws -> any EngineBackend {
       let name = device ?? LiteRtProfile.gpu.rawValue
       guard let profile = LiteRtProfile(rawValue: name) else {
         throw HostError.invalid("LiteRT has no device \(name): \(LiteRtProfile.allCases.map(\.rawValue).joined(separator: " or "))")
       }
       var vulkan: VulkanGPU?
-      #if os(Linux)
+      var directX: DirectXGPU?
+      #if os(Windows)
+        if profile == .gpu {
+          let gpu = try DirectXGPU.forLiteRT()
+          ServerLog(category: "litert").info("LiteRT's GPU: \(gpu.summary)")
+          directX = gpu
+        }
+      #elseif os(Linux)
         if profile == .gpu {
           // Checked before Vulkan is asked, so `auto` on a Jetson or an
           // NVIDIA PC without LiteRT loads no Vulkan driver.
@@ -145,7 +159,8 @@
         }
       #endif
       let backend = LiteRtBackend(
-        profile: profile, preparer: ONNXPreparer(), libraries: litertLibs.map { URL(fileURLWithPath: $0, isDirectory: true) }, vulkan: vulkan)
+        profile: profile, preparer: ONNXPreparer(), libraries: litertLibs.map { URL(fileURLWithPath: $0, isDirectory: true) }, vulkan: vulkan,
+        directX: directX)
       try backend.open()
       return backend
     }
@@ -164,8 +179,11 @@
     /// What `auto` tries, in order: TensorRT; on Linux LiteRT on a Vulkan
     /// GPU, an AMD or Intel PC's; then onnxruntime, the CPU on Linux. LiteRT
     /// only on its default device, the GPU: a --device names one backend's.
+    /// On Windows LiteRT is last: the CPU is too slow to drive on.
     var autoOrder: [BackendName] {
-      #if os(Linux)
+      #if os(Windows)
+        [.trt, .litert]
+      #elseif os(Linux)
         device == nil ? [.trt, .litert, .ort] : [.trt, .ort]
       #else
         [.trt, .ort]
@@ -237,8 +255,8 @@
               line += ", libraries in \(URL(fileURLWithPath: trt.library).deletingLastPathComponent().path)"
             }
           #endif
-          if let gpu = (backend as? LiteRtBackend)?.vulkan {
-            line += " (\(gpu.summary))"
+          if let litert = backend as? LiteRtBackend, let gpu = litert.vulkan?.summary ?? litert.directX?.summary {
+            line += " (\(gpu))"
           }
           print(line)
           usable = true

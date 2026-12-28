@@ -1,13 +1,14 @@
 # Control protocol
 
 How the apps and the web page talk to the server. There is no socket: each
-runs the server in its own process and uses `ServerController` (in
+but the Windows app runs the server in its own process and uses `ServerController` (in
 `JetlinkKit/Sources/JetlinkServer`) directly.
 
 | Who | How |
 | --- | --- |
 | Mac and iPhone apps | Swift calls: `handle(_:)` runs a `ControlCommand`, `events` delivers each `ControlEvent` |
 | Android app | Each command as a JSON object through JNI (`Native.command`), a JSON reply back; the screens draw a snapshot built from the events |
+| Windows app | Runs `jetlink-server app`, which writes the window to draw as a line of JSON and reads the buttons' `send` words ([windows/README.md](../windows/README.md)) |
 | Web page (Jetson, PC) | Relays events to browsers as Server-Sent Events; a signed-in page sends some commands as JSON over HTTP |
 
 It has no version number: every caller is built with the server it talks to.
@@ -95,7 +96,12 @@ angle brackets.
 {"event":"engine","t":0,"state":"building","sha256":"<sha256>","detail":"",
  "stage":"build","frac":0.42,"msg":"","load_only":false}
 // state: "none" | "building" | "loading" | "ready" | "failed". Every state
-// change, and progress at most 4 times a second.
+// change, and progress at most 4 times a second. A Jetson in Quiet Mode has a
+// last stage, "quiet", for a model it has not optimized yet, and a ready
+// engine then says what was found:
+// "quiet":{"speed":510000000,"fill":0.6}
+// speed: the GPU's clock in Hz, absent for as fast as it goes; fill: the work
+// between frames, 0 to 1.
 
 {"event":"stats","t":0,"frames":20,"fps":19.9,"slow":0,"window_s":1.0,
  "total_ms":{"mean":17.0,"p99":17.4,"max":18.1},"served_ms":{"mean":17.4,"p99":17.9,"max":18.6},

@@ -56,6 +56,25 @@ import Testing
     #expect(maxError(out, want) < 1e-5)
   }
 
+  /// What Windows runs: no TANH nor GELU for Direct3D, and the same values.
+  @Test func tanhIsWrittenAsASigmoid() throws {
+    var g = OnnxGraphBuilder(opset: 20)
+    g.input("x", Self.f32, [81])
+    g.node("Gelu", ["x"], ["gelu"], [.string("approximate", "tanh")])
+    g.node("Tanh", ["x"], ["tanh"])
+    g.output("gelu", Self.f32, [81])
+    g.output("tanh", Self.f32, [81])
+    let x = (0..<81).map { Float($0) / 2 - 20 }
+    let (own, _) = try g.convert()
+    #expect(own.opNames == ["GELU", "TANH"])
+    let (file, report) = try g.convert(tanhAsSigmoid: true)
+    #expect(Set(file.opNames) == ["ADD", "SUB", "MUL", "LOGISTIC"])
+    #expect(report.summary.contains("2 tanhs as sigmoids"))
+    let (want, out) = (try Self.run(own, ["x": x]), try Self.run(file, ["x": x]))
+    #expect(maxError(out["gelu"]!, want["gelu"]!) < 1e-5)
+    #expect(maxError(out["tanh"]!, want["tanh"]!) < 1e-5)
+  }
+
   /// fp16 graph I/O keeps its type behind a CAST at the edge; inside, fp16
   /// and fp32 are both FLOAT32 and the Casts between them go; uint8 stays
   /// uint8 up to the Cast that reads it.
@@ -456,11 +475,12 @@ import Testing
   /// Where(Not(mask), -inf, scores) before a Softmax, an attention mask: a
   /// multiply and an add with a finite fill, no BOOL tensor left, and the
   /// masked probabilities still exactly 0.
-  @Test func attentionMasksBecomeArithmetic() throws {
+  @Test(arguments: [[Int64(1), 1, 3, 3], [3, 3]])
+  func attentionMasksBecomeArithmetic(_ mask: [Int64]) throws {
     let causal = (0..<9).map { $0 / 3 >= $0 % 3 }
     var g = OnnxGraphBuilder()
     g.input("scores", Self.f32, [1, 2, 3, 3])
-    g.bool("mask", [1, 1, 3, 3], causal)
+    g.bool("mask", mask, causal)
     g.fp16("ninf", [], [-.infinity])
     g.node("Not", ["mask"], ["masked"])
     g.node("Where", ["masked", "ninf", "scores"], ["filled"])

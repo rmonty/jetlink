@@ -15,6 +15,7 @@
 // libraries stay loaded for the life of the process: TensorRT's process-wide
 // logger points into this one.
 #include "jl_trt.h"
+#include "jl_trt_filler_ptx.h"
 #include "jl_trt_util.h"
 
 #include <NvInfer.h>
@@ -24,12 +25,24 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #define JL_STR2(x) #x
 #define JL_STR(x) JL_STR2(x)
+
+// NVIDIA's libraries by the names each system gives them.
+#ifdef _WIN32
+#include <CWindows.h>
+#define JL_CUDA_LIBRARY "nvcuda.dll"
+#define JL_TRT_LIBRARY(name) name "_" JL_STR(NV_TENSORRT_MAJOR) ".dll"
+#else
+#define JL_CUDA_LIBRARY "libcuda.so.1"
+#define JL_TRT_LIBRARY(name) "lib" name ".so." JL_STR(NV_TENSORRT_MAJOR)
+#endif
 
 // Every driver entry point the shim uses: its name after "cu", the CUDA
 // version whose signature this is (cudaTypedefs.h's PFN_cu<name>_v<version>),
@@ -57,6 +70,7 @@
   X(StreamSynchronize, 2000, (CUstream))                                           \
   X(StreamIsCapturing, 10000, (CUstream, CUstreamCaptureStatus *))                 \
   X(StreamDestroy, 4000, (CUstream))                                               \
+  X(StreamWaitEvent, 3020, (CUstream, CUevent, unsigned))                          \
   X(EventCreate, 2000, (CUevent *, unsigned))                                      \
   X(EventRecordWithFlags, 11010, (CUevent, CUstream, unsigned))                    \
   X(EventSynchronize, 2000, (CUevent))                                             \
@@ -68,6 +82,13 @@
   X(GraphLaunch, 10000, (CUgraphExec, CUstream))                                   \
   X(GraphDestroy, 10000, (CUgraph))                                                \
   X(GraphExecDestroy, 10000, (CUgraphExec))                                        \
+  X(CtxGetStreamPriorityRange, 5050, (int *, int *))                               \
+  X(StreamCreateWithPriority, 5050, (CUstream *, unsigned, int))                   \
+  X(ModuleLoadData, 2000, (CUmodule *, const void *))                              \
+  X(ModuleGetFunction, 2000, (CUfunction *, CUmodule, const char *))               \
+  X(ModuleUnload, 2000, (CUmodule))                                                \
+  X(LaunchKernel, 4000,                                                            \
+    (CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, CUstream, void **, void **)) \
   X(GetErrorName, 6000, (CUresult, const char **))                                 \
   X(GetErrorString, 6000, (CUresult, const char **))
 
@@ -203,6 +224,19 @@ struct jl_trt_context {
   nvinfer1::IExecutionContext *context;
 };
 
+// The filler's kernel (jl_trt_filler_ptx.h), the bytes that stop it, and what
+// each warp says it did: four words, as scripts/filler/jl_filler.cu writes
+// them.
+struct jl_trt_filler {
+  CUmodule module = nullptr;
+  CUfunction kernel = nullptr;
+  jl_trt_dptr stop = 0;
+  jl_trt_dptr report = 0;
+  unsigned blocks = 0;
+  // cycles a round takes a warp with every warp working; 0 until measured
+  unsigned cost = 0;
+};
+
 struct jl_trt_build {
   jl_trt *trt;
   nvinfer1::IBuilder *builder = nullptr;
@@ -302,7 +336,7 @@ int refused(jl_trt *t, const char *name, const char *fallback, CUstream stream, 
   } while (0)
 
 int open_cuda(jl_trt *t, int device, char *err, size_t errlen) {
-  void *lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+  void *lib = dlopen(JL_CUDA_LIBRARY, RTLD_NOW | RTLD_LOCAL);
   if (lib == nullptr) {
     return say(err, errlen, JL_TRT_UNAVAILABLE, "no CUDA driver: %s", dlerror());
   }
@@ -367,7 +401,13 @@ void *open_library(const char *dir, const char *name) {
 }
 
 int open_tensorrt(jl_trt *t, const char *dir, char *err, size_t errlen) {
-  const char *name = "libnvinfer.so." JL_STR(NV_TENSORRT_MAJOR);
+  const char *name = JL_TRT_LIBRARY("nvinfer");
+#ifdef _WIN32
+  // Windows has no RPATH: nvinfer opens its builder's libraries by name alone
+  if (dir != nullptr && !jl_library_directory(dir)) {
+    return say(err, errlen, JL_TRT_UNAVAILABLE, "Windows does not take %s as a library directory", dir);
+  }
+#endif
   void *lib = open_library(dir, name);
   if (lib == nullptr) {
     return dir != nullptr ? say(err, errlen, JL_TRT_UNAVAILABLE, "no TensorRT %d in %s: %s", NV_TENSORRT_MAJOR, dir, dlerror())
@@ -398,14 +438,14 @@ int open_tensorrt(jl_trt *t, const char *dir, char *err, size_t errlen) {
                NV_TENSORRT_MINOR, NV_TENSORRT_PATCH);
   }
   // Needed only to build, so a missing parser is jl_trt_build_create's error.
-  void *parser = open_library(dir, "libnvonnxparser.so." JL_STR(NV_TENSORRT_MAJOR));
+  void *parser = open_library(dir, JL_TRT_LIBRARY("nvonnxparser"));
   if (parser != nullptr) {
     resolve(parser, "createNvOnnxParser_INTERNAL", &t->create_parser);
   }
   // Python registered the plugins whenever the library had them, so a plan
   // with a plugin layer must still load here. Absent is fine: jetlink's
   // models use none.
-  void *plugins = open_library(dir, "libnvinfer_plugin.so." JL_STR(NV_TENSORRT_MAJOR));
+  void *plugins = open_library(dir, JL_TRT_LIBRARY("nvinfer_plugin"));
   bool (*init_plugins)(void *, const char *) = nullptr;
   if (plugins != nullptr && resolve(plugins, "initLibNvInferPlugins", &init_plugins)) {
     info.plugins = init_plugins(trt_logger(), "") ? 1 : 0;
@@ -637,6 +677,199 @@ void jl_trt_graph_exec_destroy(jl_trt *t, jl_trt_graph_exec *exec) {
   }
 }
 
+// --- the filler ----------------------------------------------------------------------------
+
+int jl_trt_stream_create_priority(jl_trt *t, int high, jl_trt_stream **out, char *err, size_t errlen) {
+  // numerically lower is more urgent: greatest is the most urgent, as low a number as the device has
+  int least = 0, greatest = 0;
+  CUstream s = nullptr;
+  int rc = call(t, "cuCtxGetStreamPriorityRange", err, errlen,
+                [&] { return t->cu.CtxGetStreamPriorityRange(&least, &greatest); });
+  if (rc == JL_TRT_OK) {
+    // CU_STREAM_DEFAULT, as cudaStreamCreate
+    rc = call(t, "cuStreamCreateWithPriority", err, errlen,
+              [&] { return t->cu.StreamCreateWithPriority(&s, 0, high != 0 ? greatest : least); });
+  }
+  *out = reinterpret_cast<jl_trt_stream *>(s);
+  return rc;
+}
+
+int jl_trt_stream_wait(jl_trt *t, jl_trt_stream *stream, jl_trt_event *event, char *err, size_t errlen) {
+  return call(t, "cuStreamWaitEvent", err, errlen, [&] { return t->cu.StreamWaitEvent(cu(stream), cu(event), 0); });
+}
+
+namespace {
+
+// Four warps a block and two blocks an SM: enough that each of an SM's four
+// tensor cores always has a warp with work while another waits on memory, and
+// few enough that a frame starting beside them has most of the SM.
+constexpr unsigned filler_threads = 128, filler_blocks_per_sm = 2, filler_warps = filler_threads / 32;
+constexpr unsigned filler_words = 4;
+
+// What the warps of one launch did, all together or on average.
+struct FillerRun {
+  double rounds = 0, cycles = 0, us = 0;
+  // from the event before the launch to the one behind it, by CUDA's clock
+  double event_us = 0;
+};
+
+// One launch, waited for and read back.
+int filler_run(jl_trt *t, jl_trt_filler *f, const jl_trt_shape &shape, jl_trt_stream *stream, jl_trt_event **events,
+               FillerRun *out, char *err, size_t errlen) {
+  const size_t warps = static_cast<size_t>(f->blocks) * filler_warps;
+  std::vector<unsigned> words(warps * filler_words);
+  int rc = jl_trt_event_record(t, events[0], stream, 0, err, errlen);
+  if (rc == JL_TRT_OK) {
+    rc = jl_trt_filler_launch(t, f, &shape, stream, err, errlen);
+  }
+  if (rc == JL_TRT_OK) {
+    rc = jl_trt_event_record(t, events[1], stream, 0, err, errlen);
+  }
+  if (rc == JL_TRT_OK) {
+    rc = jl_trt_copy_d2h(t, words.data(), f->report, words.size() * sizeof(unsigned), stream, err, errlen);
+  }
+  // even after a failure: a copy may still be on its way into `words`
+  int synced = jl_trt_stream_sync(t, stream, rc == JL_TRT_OK ? err : nullptr, rc == JL_TRT_OK ? errlen : 0);
+  rc = rc == JL_TRT_OK ? synced : rc;
+  float ms = 0;
+  if (rc == JL_TRT_OK) {
+    rc = jl_trt_event_elapsed(t, events[0], events[1], &ms, err, errlen);
+  }
+  if (rc != JL_TRT_OK) {
+    return rc;
+  }
+  *out = FillerRun{};
+  for (size_t w = 0; w < warps; w++) {
+    out->rounds += words[w * filler_words];
+    out->cycles += words[w * filler_words + 1];
+    out->us += words[w * filler_words + 2] * 1e-3 / static_cast<double>(warps);
+  }
+  out->event_us = ms * 1e3;
+  return JL_TRT_OK;
+}
+
+// How fast this GPU does a round, and whether the kernel keeps time on it: the
+// PTX manual promises neither what %globaltimer counts nor how often it moves,
+// and a filler that ran on into the frames would be worse than none.
+int filler_measure(jl_trt *t, jl_trt_filler *f, jl_trt_stream *stream, jl_trt_event **events, char *err, size_t errlen) {
+  constexpr float span = 2000;
+  const jl_trt_shape full = {1, 0, span, 0}, quarter = {0.25f, 0, span, 0}, first = {1, 0, 100, 0};
+  FillerRun run;
+  // the first launch of a kernel also moves it to the GPU
+  int rc = filler_run(t, f, first, stream, events, &run, err, errlen);
+  if (rc == JL_TRT_OK) {
+    rc = filler_run(t, f, full, stream, events, &run, err, errlen);
+  }
+  if (rc != JL_TRT_OK) {
+    return rc;
+  }
+  if (std::fabs(run.us - span) > span / 10 || std::fabs(run.event_us - span) > span / 4 || run.rounds < 1) {
+    return say(err, errlen, JL_TRT_UNAVAILABLE,
+               "the GPU's timer does not count nanoseconds: %.0f us by it and %.0f us by CUDA for a run of %.0f us", run.us,
+               run.event_us, static_cast<double>(span));
+  }
+  const double full_rounds = run.rounds;
+  f->cost = static_cast<unsigned>(std::lround(run.cycles / run.rounds));
+  rc = filler_run(t, f, quarter, stream, events, &run, err, errlen);
+  if (rc != JL_TRT_OK) {
+    return rc;
+  }
+  const double share = run.rounds / full_rounds;
+  if (share < 0.2 || share > 0.3) {
+    return say(err, errlen, JL_TRT_UNAVAILABLE, "the filler does not hold a load: %.2f of the work at a quarter", share);
+  }
+  return JL_TRT_OK;
+}
+
+} // namespace
+
+int jl_trt_filler_create(jl_trt *t, jl_trt_stream *stream, jl_trt_filler **out, char *err, size_t errlen) {
+  *out = nullptr;
+  int sms = 0;
+  int rc = call(t, "cuDeviceGetAttribute", err, errlen, [&] {
+    return t->cu.DeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, t->device);
+  });
+  if (rc != JL_TRT_OK) {
+    return rc;
+  }
+  jl_trt_filler *f = new (std::nothrow) jl_trt_filler();
+  if (f == nullptr) {
+    return say(err, errlen, JL_TRT_ERROR, "out of memory");
+  }
+  f->blocks = static_cast<unsigned>(sms > 0 ? sms : 1) * filler_blocks_per_sm;
+  const size_t report = static_cast<size_t>(f->blocks) * filler_warps * filler_words * sizeof(unsigned);
+  jl_trt_event *events[2] = {nullptr, nullptr};
+  rc = call(t, "cuModuleLoadData", err, errlen,
+            [&] { return t->cu.ModuleLoadData(&f->module, jl_trt_filler_ptx); });
+  if (rc == JL_TRT_OK) {
+    rc = call(t, "cuModuleGetFunction", err, errlen,
+              [&] { return t->cu.ModuleGetFunction(&f->kernel, f->module, "jl_filler"); });
+  }
+  if (rc == JL_TRT_OK) {
+    rc = jl_trt_mem_alloc(t, JL_TRT_FILLER_STOP_BYTES, &f->stop, err, errlen);
+  }
+  if (rc == JL_TRT_OK) {
+    rc = jl_trt_mem_alloc(t, report, &f->report, err, errlen);
+  }
+  if (rc == JL_TRT_OK) {
+    rc = jl_trt_memset(t, f->stop, 0, JL_TRT_FILLER_STOP_BYTES, stream, err, errlen);
+  }
+  if (rc == JL_TRT_OK) {
+    rc = jl_trt_memset(t, f->report, 0, report, stream, err, errlen);
+  }
+  for (jl_trt_event *&event : events) {
+    if (rc == JL_TRT_OK) {
+      rc = jl_trt_event_create(t, JL_TRT_EVENT_BLOCKING_SYNC, &event, err, errlen);
+    }
+  }
+  if (rc == JL_TRT_OK) {
+    rc = filler_measure(t, f, stream, events, err, errlen);
+  }
+  for (jl_trt_event *event : events) {
+    jl_trt_event_destroy(t, event);
+  }
+  if (rc != JL_TRT_OK) {
+    jl_trt_filler_destroy(t, f);
+    return rc;
+  }
+  *out = f;
+  return JL_TRT_OK;
+}
+
+jl_trt_dptr jl_trt_filler_stop(const jl_trt_filler *f) {
+  return f->stop;
+}
+
+void jl_trt_filler_info(const jl_trt_filler *f, int *blocks, int *round_cycles) {
+  *blocks = static_cast<int>(f->blocks);
+  *round_cycles = static_cast<int>(f->cost);
+}
+
+int jl_trt_filler_launch(jl_trt *t, jl_trt_filler *f, const jl_trt_shape *shape, jl_trt_stream *stream, char *err,
+                         size_t errlen) {
+  jl_trt_shape s = *shape;
+  // where the kernel's ramps end: with none, it holds `high`
+  float floor = s.ramp > 0 ? 0 : s.high;
+  // the kernel's parameters, in its order
+  void *params[] = {&f->stop, &f->report, &f->cost, &s.high, &floor, &s.ramp, &s.gap, &s.hold};
+  return call(t, "cuLaunchKernel", err, errlen, [&] {
+    return t->cu.LaunchKernel(f->kernel, f->blocks, 1, 1, filler_threads, 1, 1, 0, cu(stream), params, nullptr);
+  });
+}
+
+void jl_trt_filler_destroy(jl_trt *t, jl_trt_filler *f) {
+  if (f == nullptr) {
+    return;
+  }
+  jl_trt_mem_free(t, f->report);
+  jl_trt_mem_free(t, f->stop);
+  if (f->module != nullptr) {
+    enter_quietly(t);
+    t->cu.ModuleUnload(f->module);
+  }
+  delete f;
+}
+
 // --- runtime -------------------------------------------------------------------------------
 
 int jl_trt_engine_deserialize(jl_trt *t, const void *plan, size_t size, jl_trt_engine **out, char *err,
@@ -732,7 +965,7 @@ int jl_trt_context_enqueue(jl_trt_context *c, jl_trt_stream *stream, char *err, 
 int jl_trt_build_create(jl_trt *t, jl_trt_build **out, char *err, size_t errlen) {
   *out = nullptr;
   if (t->create_parser == nullptr) {
-    return say(err, errlen, JL_TRT_UNAVAILABLE, "no ONNX parser: libnvonnxparser.so.%d did not load", NV_TENSORRT_MAJOR);
+    return say(err, errlen, JL_TRT_UNAVAILABLE, "no ONNX parser: %s did not load", JL_TRT_LIBRARY("nvonnxparser"));
   }
   JL_ENTER(t);
   jl_trt_build *b = new jl_trt_build();

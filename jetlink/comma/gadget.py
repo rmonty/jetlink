@@ -151,7 +151,7 @@ NET_FUNCTION = 'ncm.usb0'
 # on the vendor interface). Its bcdDevice tells it from the iOS gadget, which
 # carries the same function. Asked for by USB_NET_FLAG existing, with the
 # Jetlink setting on USB; the owner rebuilds the gadget for it while parked
-USB_NET_BCD = '0x0102'
+USB_NET_BCD = '0x0103'
 USB_NET_FLAG = Path("/data/jetlink-usb-net")
 # written by jetlink/comma/jetlink-root.sh gadget, which the owner runs when the
 # link is on and there is no gadget: "ok", or "error: <reason>"
@@ -407,7 +407,7 @@ def _bcd_device() -> str | None:
 def built_for_ios() -> bool:
   """Was the gadget built by jetlink-root.sh gadget --ios? It carries the
   network function and the iOS bcdDevice. A gadget from before --net existed
-  carries no 0x0102, so the network function alone still reads as iOS."""
+  carries no 0x0103, so the network function alone still reads as iOS."""
   return _has_net_function() and _bcd_device() != USB_NET_BCD
 
 

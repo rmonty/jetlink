@@ -135,7 +135,8 @@ any systemd distribution with glibc 2.35 or newer:
    `sudo systemctl daemon-reload && sudo systemctl enable --now jetlink-server`.
 5. Jetson: `JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"` (the
    mode's name in `/etc/nvpmodel.conf`) in `server.env`, so the server sets
-   the clocks ([power mode and clocks](#power-mode-and-clocks)). Do not order
+   the clocks ([power mode and clocks](#power-mode-and-clocks)); `--quiet` in it
+   turns on [Quiet Mode](#quiet-mode). Do not order
    the server after nvpmodel: that waits for the desktop's login screen. Have
    the server wait for `/dev/nvhost-ctrl-gpu` instead, in an `ExecStartPre`
    (the installer's is in `jetlink-server.service.d/20-jetson-gpu.conf`).
@@ -201,6 +202,7 @@ server. Give `--set` once for each answer; `install.sh --set` is the same.
 | `power_mode` | `fastest` or one of the Jetson's modes (`15W`, `25W`, `MAXN_SUPER` on an Orin Nano) | a Jetson |
 | `clocks` | `on` or `off` ([power mode and clocks](#power-mode-and-clocks)) | a Jetson |
 | `gpu_max` | `full` or one of the GPU's clocks in MHz (`306` to `1020` on an Orin Nano Super) ([GPU speed cap](#gpu-speed-cap)) | a Jetson |
+| `quiet` | `on` or `off` ([Quiet Mode](#quiet-mode)) | a Jetson |
 | `autostart` | `yes` or `no` | a PC |
 
 - An answer the install already has changes nothing.
@@ -262,6 +264,64 @@ default, leaves it at the mode's top. The server keeps the cap inside the
 mode: a cap above the mode's own limit (612 MHz in an Orin Nano's 15W) changes
 nothing. Models run slower with it, so watch the frame budget on the Status
 tab: a frame over 50 ms is one the comma drives without.
+[Quiet Mode](#quiet-mode) finds the speed for each model itself.
+
+<a id="quiet-mode"></a>
+
+#### Quiet Mode
+
+Quiet Mode softens the chirp a Jetson can make while it runs a model. Turn it on
+in the web page's Performance settings, with `sudo jetlink power quiet on`, or
+with `--set quiet=on`. It is off by default.
+
+The chirp is the step in power at each end of a frame, 20 times a second. Quiet
+Mode makes that step smaller in two ways:
+
+- **The lowest power each model needs.** It finds the slowest GPU speed at which
+  the model still keeps up, with time to spare for the comma.
+- **Light work between frames.** The GPU starts this work at the model's own
+  power when a frame ends, eases it down to nothing, and has it back up when
+  the next frame is due.
+
+The first time a model gets ready, the server spends about 20 seconds finding
+both, shown as **Optimizing for Quiet Mode**. Until it is done, the comma drives
+on its small model. The result is saved with the prepared model, so later starts
+go straight to it. A change of power mode finds it again.
+
+How it decides:
+
+1. It times the model at a few GPU speeds, and picks the slowest that runs an
+   ordinary frame in 33.5 ms or less.
+2. It measures how much work between frames draws the same power as the model.
+3. It runs the model with both at 20 frames a second for 10 seconds. 99 of 100
+   frames must take 35 ms or less, and every frame 38 ms or less. The link and
+   the comma add about 8 ms, and the comma stops using a frame at 46 ms. If the
+   work between frames slows the model by more than 0.5 ms, or makes the Jetson
+   cut its clocks, it is left out. If the model does not keep up, the next GPU
+   speed is tried.
+
+A model that needs the GPU's full speed is left as it is without Quiet Mode.
+While driving, 3 late frames within 2 seconds put the GPU back at full speed for
+the rest of that drive.
+
+Good to know:
+
+- Frames take longer than at full speed, inside the limits above. That is what
+  saves the power.
+- A frame does not wait for the work between frames. The GPU itself ends that
+  work when the frame's model starts, and it stops by itself when frames stop
+  coming.
+- Quiet Mode sets the GPU's speed itself, so **Full speed while connected** and
+  the GPU speed cap do nothing while it is on. They are kept for when it is off.
+- The power mode still counts: it is the most the Jetson may use, and Quiet Mode
+  stays within it. The fastest mode leaves it the most room.
+- The sound, power and temperature with it have not been measured on a Jetson yet.
+
+`jetlink logs` shows what it measured and chose, on the lines that start with
+`quiet:`. If the GPU cannot keep time for the work between frames, the log says
+`no work between frames` and why, and Quiet Mode only lowers the GPU's speed.
+The work is `scripts/filler/jl_filler.cu`; `scripts/filler/ptx.sh` writes the
+copy the server carries.
 
 <a id="the-web-page"></a>
 
@@ -288,7 +348,7 @@ same network as the Jetson or PC: the status, the setup and the models.
 
 `jetlink-server` is the one server on every platform: the service on a Jetson
 or PC, a Mac's server in a terminal ([from a terminal](platforms.md#from-a-terminal)),
-and the server inside the Mac, iPhone and Android apps.
+and the server inside the Mac, iPhone, Android and Windows apps.
 `jetlink-server <command> --help` lists each command's options.
 
 | Command | Does |
@@ -314,10 +374,10 @@ stop any server using the same cache first.
 | `--port N` | `5599` | The TCP port. |
 | `--dial HOST[:PORT]` | none | Also dial this address and serve it, as the phone apps dial the comma (`192.168.60.1:5599`) over its USB network interface. |
 | `--cache DIR` | [see below](#cache-folder-and-environment) | Models and prepared engines. |
-| `--backend B` | `auto` | `auto` takes TensorRT where it loads, then on Linux LiteRT on a Vulkan GPU, else ONNX Runtime; `trt`, `litert` or `ort` that cannot run here is an error. The service passes `trt` (`litert` on an AMD or Intel GPU), so a machine without it fails loudly instead of serving from the CPU. |
+| `--backend B` | `auto` | `auto` takes TensorRT where it loads, then on a PC LiteRT on any other GPU, else ONNX Runtime, except on Windows; `trt`, `litert` or `ort` that cannot run here is an error. The service passes `trt` (`litert` on an AMD or Intel GPU), so a machine without it fails loudly instead of serving from the CPU. |
 | `--device D` | per backend | `trt`: the CUDA device index (0). `ort`: `ane` (default), `ane-both`, `ane-whole`, `coreml` or `cpu` on a Mac; `cpu` on Linux. `litert`: `gpu` (default) or `cpu`. |
 | `--tensorrt-libs DIR` | `lib/tensorrt` beside `bin/` if it exists, else the loader path | Where TensorRT's libraries are: a PC's own copy. A Jetson's are JetPack's, on the loader path. |
-| `--litert-libs DIR` | `$JETLINK_LITERT_DIR`, else `lib/litert` beside `bin/` if it exists | Where LiteRT's `libLiteRt.so` and `libLiteRtWebGpuAccelerator.so` are. On Linux, `litert` on the GPU needs them. |
+| `--litert-libs DIR` | `$JETLINK_LITERT_DIR`, else `lib/litert` beside `bin/` if it exists | Where LiteRT's `libLiteRt` and `libLiteRtWebGpuAccelerator` are, on Windows with Microsoft's `dxcompiler.dll` and `dxil.dll`. On a PC, `litert` on the GPU needs them. |
 | `--gpu-timing` | off | TensorRT: time each launch with CUDA events and log their spread every 1,200 frames. |
 | `--sleep-after S` | 0 (never) | Linux, with `--usb` only: suspend after S seconds with no comma on the bus. |
 | `--status-port P` | 0 (off) | Serve the [web page](control-protocol.md#the-web-page) on port P. |
@@ -364,7 +424,7 @@ The cache is `--cache DIR`, else `$JETLINK_CACHE`, else:
 | `JETLINK_USB_LPM=1` | Linux: leaves USB 3 link power management on during a session, for comparing ([why it is off](#custom-usb-integrations)). |
 | `JETLINK_LITERT_DIR` | LiteRT's libraries when `--litert-libs` is not given. |
 | `MESA_VK_DEVICE_SELECT` | Linux LiteRT: the GPU to use, as `vendor:device!` (`1002:747e!`). Without it the server takes a card before an integrated GPU, never Mesa's CPU renderer (llvmpipe), and sets it so. |
-| `JETLINK_LITERT_SOFTWARE_VULKAN=1` | Tests only: lets LiteRT run on llvmpipe, where CI has no GPU. |
+| `JETLINK_LITERT_SOFTWARE_GPU=1` | Tests only: lets LiteRT run on the system's CPU renderer (llvmpipe, WARP), where CI has no GPU. |
 | `JETLINK_FAULT_CUDA_AFTER=N` | Tests only: every frame after the first N fails as a CUDA error the process cannot recover from, to exercise the exit and restart. |
 
 ## Custom USB integrations
@@ -424,7 +484,7 @@ when there is provisioning to do.
 | Descriptor | Value |
 | --- | --- |
 | idVendor:idProduct | `1209:0001` (pid.codes test allocation) |
-| bcdDevice | `0x0100`; `0x0101` for iOS and `0x0102` for USB with the cable network, so hosts refetch cached descriptors |
+| bcdDevice | `0x0102`; `0x0101` for iOS and `0x0103` for USB with the cable network, so hosts refetch cached descriptors (`0x0100` was the gadget without the Microsoft OS descriptors, which Windows remembers) |
 | bDeviceClass/SubClass/Protocol | `0x00/0x00/0x00`, class per interface; for iOS and USB with the cable network `0xEF/0x02/0x01`, Miscellaneous with interface association (composite) |
 | Interface 0 | `0xFF/0xFF/0xFF` vendor specific, one bulk IN and one bulk OUT endpoint: the Jetlink link |
 | Interfaces 1 and 2 (iOS, or USB with the cable network) | CDC-NCM control and data: the network for an iPhone, or for other traffic beside the link |

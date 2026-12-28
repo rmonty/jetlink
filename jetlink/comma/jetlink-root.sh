@@ -39,7 +39,7 @@
 # vendor interface: the link itself still runs over the vendor interface, and
 # the network is there for other traffic between the comma and the computer
 # (the computer gets 192.168.60.x by DHCP and reaches the comma at
-# 192.168.60.1). It is its own device to a host (bcdDevice 0x0102), so a host
+# 192.168.60.1). It is its own device to a host (bcdDevice 0x0103), so a host
 # that caches descriptors never mixes it up with the plain gadget or the iOS one.
 #
 # It does not bind the UDC: a FunctionFS gadget cannot attach to a controller
@@ -362,8 +362,8 @@ cmd_gadget() {
   if [[ $ios -eq 1 || $net -eq 1 ]]; then
     # its own bcdDevice, so hosts that cache descriptors by VID/PID/bcdDevice
     # (macOS, Windows) fetch the composite ones rather than the plain gadget's;
-    # the owner tells iOS (0x0101) from USB with the network (0x0102) by it
-    if [[ $ios -eq 1 ]]; then echo 0x0101 > bcdDevice; else echo 0x0102 > bcdDevice; fi
+    # the owner tells iOS (0x0101) from USB with the network (0x0103) by it
+    if [[ $ios -eq 1 ]]; then echo 0x0101 > bcdDevice; else echo 0x0103 > bcdDevice; fi
     # Miscellaneous / Common Class / IAD: the composite device class, which tells
     # a host to bind a driver per interface association (the vendor interface
     # for jetlink, CDC-NCM for the network) rather than one for the whole device
@@ -371,8 +371,9 @@ cmd_gadget() {
     echo 0x02   > bDeviceSubClass
     echo 0x01   > bDeviceProtocol
   else
-    # the plain gadget: class per interface
-    echo 0x0100 > bcdDevice
+    # the plain gadget: class per interface. Not 0x0100, which it had without
+    # the os_desc below: Windows never asks a VID/PID/bcdDevice again
+    echo 0x0102 > bcdDevice
     echo 0x00   > bDeviceClass
     echo 0x00   > bDeviceSubClass
     echo 0x00   > bDeviceProtocol
@@ -392,6 +393,13 @@ cmd_gadget() {
   # self-powered, and as little as the spec allows: the Jetson has its own 12 V feed
   echo 0xC0 > configs/c.1/bmAttributes
   echo 8    > configs/c.1/MaxPower
+
+  # Windows' own WinUSB driver, for the interface whose descriptors ask for it
+  # (transport/ffs.py). An iPhone's gadget answers as it always did.
+  echo 0x4A    > os_desc/b_vendor_code
+  echo MSFT100 > os_desc/qw_sign
+  echo $((1 - ios)) > os_desc/use
+  [[ -L os_desc/c.1 ]] || ln -s "$GADGET/configs/c.1" os_desc/c.1 || fail "could not link configs/c.1 into os_desc"
 
   # the mkdir instantiates the function and registers functionfs, so a kernel
   # genuinely without it fails here
@@ -468,7 +476,8 @@ cmd_teardown() {
   net_remove
   if [[ -d "$GADGET" ]]; then
     echo "" > "$GADGET/UDC" 2>/dev/null || true
-    rm -f "$GADGET/configs/c.1/ffs.$FFS_NAME" 2>/dev/null || true
+    # configs/c.1 cannot go while os_desc links to it
+    rm -f "$GADGET/os_desc/c.1" "$GADGET/configs/c.1/ffs.$FFS_NAME" 2>/dev/null || true
     rmdir "$GADGET/configs/c.1/strings/0x409" 2>/dev/null || true
     # a config with a function still linked cannot go, and trying is a
     # configfs error worth not making
