@@ -1,7 +1,7 @@
 # Pictures of the app in each state, and what Narrator finds in each, as CI
 # uploads them (windows.yml): most of us have no Windows PC.
 #   windows\screenshots.ps1 build\windows\app\Jetlink.exe pictures
-param([string]$App, [string]$Out, [switch]$Installed)
+param([string]$App, [string]$Out, [switch]$Installed, [switch]$Service)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type @'
@@ -62,16 +62,26 @@ if ($Installed) {
   $env:JETLINK_LITERT_SOFTWARE_GPU = $null
   return
 }
+# The app beside its service, which test-service.ps1 has serving.
+if ($Service) {
+  foreach ($page in 'Status', 'Settings', 'Logs') { Save-Window "service-$($page.ToLower())" '--page', $page }
+  return
+}
 foreach ($theme in 'light', 'dark') {
   foreach ($demo in Get-ChildItem $demos) { Save-Window "status-$($demo.BaseName)-$theme" '--demo', $demo.FullName, '--theme', $theme }
   $driving = '--demo', "$demos\driving.json", '--theme', $theme
   foreach ($page in 'Models', 'Settings') { Save-Window "$($page.ToLower())-$theme" ($driving + '--page', $page) }
+  foreach ($demo in 'waiting', 'driving', 'benchmarking', 'benchmarked') {
+    Save-Window "benchmark-$demo-$theme" '--demo', "$demos\$demo.json", '--theme', $theme, '--page', 'Benchmark'
+  }
   Save-Window "models-ask-$theme" ($driving + '--page', 'Models') -Press 'Use model, Springbock Model'
   Save-Window "models-menu-$theme" ($driving + '--page', 'Models') -Press 'More options for Fairy Tale Model v1.1'
 }
 Save-Window 'narrow-status' $driving -Width 480
 Save-Window 'narrow-models' ($driving + '--page', 'Models') -Width 480
+Save-Window 'narrow-benchmark' '--demo', "$demos\benchmarked.json", '--page', 'Benchmark' -Width 480
 [Native]::HighContrast()
 $driving = '--demo', "$demos\driving.json"
 Save-Window 'contrast-status' $driving
 Save-Window 'contrast-models' ($driving + '--page', 'Models')
+Save-Window 'contrast-benchmark' '--demo', "$demos\benchmarked.json", '--page', 'Benchmark'
